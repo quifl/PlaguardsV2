@@ -10,7 +10,7 @@ import re
 import sqlite3
 import time
 
-from . import PlagConfig, PlagDeobfus, PlagEncode, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagTrace
+from . import PlagConfig, PlagDeobfus, PlagEncode, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagRouter, PlagTrace
 from . import PlagStore
 from .PlagArtifact import DEFAULT_LIMITS, Lang
 
@@ -27,11 +27,13 @@ class Extracted:
     revealed: list
 
 
-def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None):
+def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None,
+                filename: str | None = None):
     """(DeobfuscationResult, LayeredResult or None) for the chosen pipeline.
 
     "legacy" is exactly PlagDeobfus.run; "layered" builds the artifact tree,
-    and its DeobfuscationResult is the tree rendered as one text.
+    and its DeobfuscationResult is the tree rendered as one text. The file
+    name only gives the layered root a weak language prior.
     """
     pipeline = pipeline or DEFAULT_PIPELINE
     if pipeline not in PIPELINES:
@@ -41,7 +43,7 @@ def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = 
     limits = DEFAULT_LIMITS
     if max_depth is not None:
         limits = dataclasses.replace(limits, max_layer_depth=max_depth)
-    layered = PlagLayered.run(text, mode="layered", limits=limits)
+    layered = PlagLayered.run(text, mode="layered", limits=limits, prior=PlagRouter.prior_for(filename))
     return layered.view, layered
 
 
@@ -114,10 +116,10 @@ def extract(deob, layered=None) -> Extracted:
     return Extracted(findings, variables, revealed)
 
 
-def deobfuscate_view(text: str, pipeline: str | None = None) -> dict:
+def deobfuscate_view(text: str, pipeline: str | None = None, filename: str | None = None) -> dict:
     """Everything an analyst would see for `text`, flattened for tools/eval.py
     and tools/coverage.py: never stored, never sent anywhere."""
-    deob, layered = deobfuscate(text, pipeline)
+    deob, layered = deobfuscate(text, pipeline, filename=filename)
     found = extract(deob, layered)
     decoded = []
     for value in found.variables.values():
@@ -163,7 +165,7 @@ def run_analysis(
     started_at = time.time()
     pipeline = pipeline or DEFAULT_PIPELINE
 
-    deob, layered = deobfuscate(text, pipeline, max_depth)
+    deob, layered = deobfuscate(text, pipeline, max_depth, filename)
 
     # Statically resolve variable values so IOCs assembled at runtime
     # (concatenation, base64, -join/-split/-replace) become visible.

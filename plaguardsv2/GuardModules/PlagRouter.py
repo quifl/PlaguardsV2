@@ -1,11 +1,12 @@
 """Which language an artifact is written in, decided from its content.
 
-Never from a file extension: an .hta can be a polyglot, a .txt is often a
-PowerShell command line copied out of a log, and a decoded stage has no
-extension at all. Each language scores the markers it shows; the best score
-wins, a weak best score means plain text, and a stage handed over by a
+From the content, not the file extension: an .hta can be a polyglot, a .txt
+is often a PowerShell command line copied out of a log, and a decoded stage
+has no extension at all. Each language scores the markers it shows; the best
+score wins, a weak best score means plain text, and a stage handed over by a
 known interpreter (`powershell -c`, `Execute`, `eval`) keeps that
-interpreter's language.
+interpreter's language. The extension is only a prior, used when the content
+says too little to decide.
 """
 from __future__ import annotations
 
@@ -55,6 +56,12 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\bString\.fromCharCode\b|\batob\s*\(|\bunescape\s*\(", _F), 3, 1),
         (re.compile(r"\b(?:setTimeout|setInterval)\s*\(", _F), 2, 1),
         (re.compile(r"\b(?:document|window)\.\w+", _F), 2, 1),
+        # A statement that opens with eval( or has it after an operator. Prose
+        # says "the eval() function": a word in front of it does not count.
+        (re.compile(r"(?:^|[=;{}(,])[ \t]*eval\s*\(", re.MULTILINE), 2.5, 1),
+        # name['member'](...) on a bare identifier: the computed call JScript droppers use.
+        (re.compile(r"(?<![\w$.])[A-Za-z_]\w*\s*\[\s*(?:'[^'\n]*'|\"[^\"\n]*\")\s*\]\s*\(", re.MULTILINE), 2, 1),
+        (re.compile(r"\bWScript\.(?!Echo\b)\w+\s*\(", _F), 1, 1),
         (re.compile(r";\s*$", _F), 0.5, 4),
     ],
     Lang.VBSCRIPT: [
@@ -125,17 +132,45 @@ def scores(text: str) -> dict[str, float]:
     return {lang: code[lang] + (full[lang] - code[lang]) / 2 for lang in full}
 
 
-def identify(content: str | bytes, hint: str | None = None) -> str:
-    """The artifact's language. `hint` is the interpreter a handoff named."""
+_EXTENSIONS = {
+    ".ps1": Lang.POWERSHELL, ".psm1": Lang.POWERSHELL, ".psd1": Lang.POWERSHELL,
+    ".bat": Lang.BATCH, ".cmd": Lang.BATCH,
+    ".js": Lang.JAVASCRIPT, ".jse": Lang.JAVASCRIPT,
+    ".vbs": Lang.VBSCRIPT, ".vbe": Lang.VBSCRIPT,
+    ".hta": Lang.HTA, ".wsf": Lang.WSF,
+}
+
+
+def prior_for(filename: str | None) -> str | None:
+    """The language a file name suggests: a weak prior, never a hint."""
+    if not filename:
+        return None
+    dot = filename.rfind(".")
+    return _EXTENSIONS.get(filename[dot:].lower()) if dot >= 0 else None
+
+
+def identify_with_source(content: str | bytes, hint: str | None = None,
+                         prior: str | None = None) -> tuple[str, bool]:
+    """(language, decided_by_the_prior). `hint` is the interpreter a handoff
+    named and is authoritative. `prior` is the file extension's language: it
+    decides only when the content scores below MIN_SCORE, so a script saved
+    under the wrong name is still read as what it is."""
     if isinstance(content, bytes):
-        return Lang.BINARY
+        return Lang.BINARY, False
     if hint in Lang.ALL and hint not in (Lang.TEXT, Lang.UNKNOWN):
-        return hint
+        return hint, False
     found = scores(content)
     best = max(_PRIORITY, key=lambda lang: (found[lang], -_PRIORITY.index(lang)))
     if found[best] < MIN_SCORE:
-        return Lang.TEXT
-    return best
+        if prior in Lang.ALL and prior not in (Lang.TEXT, Lang.UNKNOWN, Lang.BINARY):
+            return prior, True
+        return Lang.TEXT, False
+    return best, False
+
+
+def identify(content: str | bytes, hint: str | None = None, prior: str | None = None) -> str:
+    """The artifact's language. `hint` is the interpreter a handoff named."""
+    return identify_with_source(content, hint, prior)[0]
 
 
 def legacy_languages(source: str) -> list[str]:

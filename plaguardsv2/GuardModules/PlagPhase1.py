@@ -42,7 +42,8 @@ def build_registry() -> Registry:
     # VBScript layer holds in its strings (`sh.Run "powershell -enc ..."`).
     enc, command, iex = PlagPsHandoff.passes()
     inflate, frombase64 = PlagPsInflate.passes()
-    ps_chain = list(PlagPsNormalize.passes())
+    # A cmd /c command line is handed over before any PowerShell fold can touch it.
+    ps_chain = [*PlagPsNormalize.passes(), PlagPsHandoff.cmd_pass()]
     replaced = []
     ps_legacy, ps_swapped = _splice(PlagAdapters.ps_passes(), PlagLiteralPasses.ps_replacements())
     swapped += ps_swapped

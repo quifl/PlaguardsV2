@@ -697,8 +697,37 @@ def _double_quoted_carets(text: str) -> str:
 
 
 _EXE = r"(?<![\w.\-])"
-_CMD_C_RE = re.compile(_EXE + r"cmd(?:\.exe)?(?P<switches>(?:[ \t]+/[a-z](?::\w+)?)*?)[ \t]+/[ckr](?=[ \t\"])[ \t]*",
-                       re.IGNORECASE)
+# What follows the executable: any switches, then /c, /k or /r. A batch file
+# and a PowerShell script (PlagPsHandoff) read a cmd invocation the same way.
+CMD_SWITCHES = r"(?P<switches>(?:[ \t]+/[a-z](?::\w+)?)*?)[ \t]+/[ckr]"
+_CMD_C_RE = re.compile(_EXE + r"cmd(?:\.exe)?" + CMD_SWITCHES + r"(?=[ \t\"])[ \t]*", re.IGNORECASE)
+_DELAYED_RE = re.compile(r"/v(?::(on|off))?(?![\w:])", re.IGNORECASE)
+
+
+def delayed_switch(switches: str) -> bool:
+    """Does `cmd /v[:on]` turn delayed expansion on? The last /v wins."""
+    found = _DELAYED_RE.findall(switches)
+    return bool(found) and found[-1].lower() != "off"
+
+
+def stage_inherit(switches: str, variables=None, unknown=()) -> dict:
+    """What a `cmd /c` child starts from: the caller's variables when the
+    caller is a batch file, none when it is another language. The command is
+    a command line, so %var% is expanded as it is read."""
+    return {"variables": dict(variables or {}), "unknown": sorted(unknown),
+            "delayed": delayed_switch(switches), "command_line": True}
+
+
+def stage_body(segment: str, start: int, limit: int) -> tuple[int, int, str]:
+    """The command `cmd /c` runs: `segment[start:limit]` without trailing
+    blanks and without one pair of outer quotes, which cmd strips."""
+    stop = limit
+    while stop > start and segment[stop - 1] in " \t":
+        stop -= 1
+    body = segment[start:stop]
+    if len(body) >= 2 and body[0] == '"' and body[-1] == '"':
+        start, stop, body = start + 1, stop - 1, body[1:-1]
+    return start, stop, body
 _MSHTA_RE = re.compile(_EXE + r"mshta(?:\.exe)?[ \t]+", re.IGNORECASE)
 _HOST_RE = re.compile(_EXE + r"(?:c|w)script(?:\.exe)?(?:[ \t]+//?\w+(?::\w+)?)*[ \t]+(?P<file>\"[^\"\n]+\"|[^ \t\n]+)",
                       re.IGNORECASE)
@@ -712,14 +741,8 @@ def _stages(segment: str, base: int, state: _State) -> None:
     for m in _CMD_C_RE.finditer(segment):
         inside = PlagShellArgs.container(regions, m.start())
         limit = PlagShellArgs._inner_end(segment, inside) if inside else end_of
-        start, stop = m.end(), limit
-        while stop > start and segment[stop - 1] in " \t":
-            stop -= 1
-        body = segment[start:stop]
-        if len(body) >= 2 and body[0] == '"' and body[-1] == '"':
-            start, stop, body = start + 1, stop - 1, body[1:-1]
-        inherit = {"variables": dict(state.variables), "unknown": sorted(state.unknown),
-                   "delayed": "/v:on" in m.group("switches").lower(), "command_line": True}
+        start, stop, body = stage_body(segment, m.end(), limit)
+        inherit = stage_inherit(m.group("switches"), state.variables, state.unknown)
         state.stages.append((base + start, base + stop, body, Lang.BATCH, "cmd /c", inherit,
                              segment[start:stop]))
     for m in _MSHTA_RE.finditer(segment):

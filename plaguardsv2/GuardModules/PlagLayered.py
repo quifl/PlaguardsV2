@@ -240,10 +240,12 @@ def _sanitize(text: str) -> tuple[str, set]:
 
 
 class _Run:
-    def __init__(self, source: str, mode: str, limits: Limits, registry: Registry | None):
+    def __init__(self, source: str, mode: str, limits: Limits, registry: Registry | None,
+                 prior: str | None = None):
         if mode not in MODES:
             raise ValueError(f"unknown mode {mode!r}")
         self.source = source
+        self.prior = prior
         self.mode = mode
         self.legacy = mode == "legacy-sniff"
         self.limits = limits
@@ -301,7 +303,10 @@ class _Run:
                 flags.add("byte-order-mark-removed")
             text, replaced = _sanitize(text)
             flags |= replaced
-        root = Artifact(id=1, parent_id=None, language=PlagRouter.identify(text), content=text,
+        language, from_prior = PlagRouter.identify_with_source(text, prior=None if self.legacy else self.prior)
+        if from_prior:
+            flags.add("language-from-extension")
+        root = Artifact(id=1, parent_id=None, language=language, content=text,
                         marker=marker(1), flags=flags)
         self._add(root)
         while self.queue:
@@ -684,9 +689,11 @@ def canonical(result: LayeredResult, findings=()) -> dict:
 
 
 def run(source: str, *, mode: str = "layered", limits: Limits = DEFAULT_LIMITS,
-        registry: Registry | None = None) -> LayeredResult:
-    """Deobfuscate `source` into a tree of layers."""
+        registry: Registry | None = None, prior: str | None = None) -> LayeredResult:
+    """Deobfuscate `source` into a tree of layers. `prior` is the language the
+    file name suggests (PlagRouter.prior_for): it reads the root only when the
+    content says too little, and is never a handoff's hint."""
     if mode == "layered":
         with PlagEval.extended():
-            return _Run(source, mode, limits, registry).run()
-    return _Run(source, mode, limits, registry).run()
+            return _Run(source, mode, limits, registry, prior).run()
+    return _Run(source, mode, limits, registry, prior).run()

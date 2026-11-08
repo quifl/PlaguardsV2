@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import re
 
-from . import PlagDeobfus, PlagEval, PlagJsLayer, PlagScan, PlagShellArgs, PlagVbs, PlagVbsLayer
+from . import (PlagCmdParse, PlagDeobfus, PlagEval, PlagJsLayer, PlagLiteral, PlagScan, PlagShellArgs, PlagVbs,
+               PlagVbsLayer)
 from .PlagArtifact import Lang
 from .PlagPassApi import Kind, Pass, PassResult
 from .PlagShellArgs import ShellStage, build_result
@@ -243,6 +244,77 @@ class IexHandoff(Pass):
         if not stages:
             return PassResult()
         return build_result(text, stages, self.label)
+
+
+_EXE_START = r"(?<![\w.\-])"
+# `cmd /c ...`, `C:\Windows\System32\cmd.exe /q /c ...`, and the quoted path a
+# call operator takes: `& 'C:\Windows\System32\cmd.exe' /c ...`.
+_PS_CMD_RE = re.compile(_EXE_START + r"cmd(?:\.exe)?" + PlagCmdParse.CMD_SWITCHES + r"(?=[ \t\"'])[ \t]*",
+                        re.IGNORECASE)
+_PS_CMD_QUOTED_RE = re.compile(r"(?P<q>['\"])[^'\"\n]*?" + _EXE_START + r"cmd(?:\.exe)?(?P=q)"
+                               + PlagCmdParse.CMD_SWITCHES + r"(?=[ \t\"'])[ \t]*", re.IGNORECASE)
+_PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:\\/.-~")
+
+
+def _opens_a_statement(text: str, pos: int, path_before: bool) -> bool:
+    """Is the word at `pos` the command of its statement: at the start of the
+    text or a line, after `;` `|` `{` `(`, after the call operator, or as the
+    value of an assignment (`$out = cmd /c dir`)?"""
+    k = pos - 1
+    while path_before and k >= 0 and text[k] in _PATH_CHARS:
+        k -= 1                      # the folders in front of cmd.exe
+    while k >= 0 and text[k] in " \t":
+        k -= 1
+    return k < 0 or text[k] in "\n;|{(&="
+
+
+class PsCmdHandoff(Pass):
+    """`cmd /c <command>` in a PowerShell script: the command is a batch
+    command line, opened as a batch layer. Only where cmd is the command of a
+    statement and the command is static: a literal, or plain words."""
+
+    id = "handoff.ps.cmd"
+    kind = Kind.HANDOFF
+    languages = Lang.PS_LIKE
+    label = "opened cmd /c command(s) as a batch layer"
+
+    def apply(self, text, ctx):
+        if "cmd" not in text.lower():
+            return PassResult()
+        spans = [(s, e) for s, e, _k in PlagLiteral.scan(text, PlagLiteral.PS).literals]
+        ends = PlagShellArgs._Ends(text, spans, ";|\n\x00")
+        starts = {s for s, _e in spans}
+        stages = []
+        found = [(m, False) for m in _PS_CMD_RE.finditer(text)] + [(m, True) for m in _PS_CMD_QUOTED_RE.finditer(text)]
+        for m, quoted in found:
+            if quoted:
+                if m.start() not in starts or not _opens_a_statement(text, m.start(), False):
+                    continue
+            elif PlagShellArgs.container(spans, m.start()) is not None or not _opens_a_statement(text, m.start(), True):
+                continue
+            stop = ends.after(m.end())
+            rest = PlagShellArgs.skip_blanks(text, m.end(), stop)
+            while stop > rest and text[stop - 1] in " \t":
+                stop -= 1
+            if rest >= stop:
+                continue
+            found_literal = literal_value(text, rest)
+            if found_literal is not None and found_literal[1] == stop:
+                body = found_literal[0]
+            else:
+                body = text[rest:stop]
+                if body[0] in "'\"@{(" or "$" in body or "`" in body:
+                    continue            # a script block, a variable or a mixed argument: not a static command line
+            prefix = " " if rest == m.end() and not text[m.end() - 1].isspace() else ""
+            stages.append(ShellStage(rest, stop, body, "cmd /c", Lang.BATCH,
+                                     PlagCmdParse.stage_inherit(m.group("switches")), prefix=prefix))
+        if not stages:
+            return PassResult()
+        return build_result(text, stages, self.label)
+
+
+def cmd_pass() -> Pass:
+    return PsCmdHandoff()
 
 
 def passes() -> list[Pass]:
