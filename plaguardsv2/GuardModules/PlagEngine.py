@@ -4,11 +4,13 @@ CLI and the web app so behavior never drifts between the two front ends.
 """
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import json
 import re
 import sqlite3
 import time
+from itertools import accumulate
 
 from . import PlagConfig, PlagDeobfus, PlagEncode, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagRouter, PlagTrace
 from . import PlagStore
@@ -27,6 +29,8 @@ class Extracted:
     revealed: list
     # Layered only: indicators that are pieces of a split value (see _drop_fragments).
     suppressed: list = dataclasses.field(default_factory=list)
+    # Layered only: original-only indicators the fragment search ran out of budget before checking.
+    unchecked_fragments: int = 0
 
 
 def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None,
@@ -94,6 +98,7 @@ def extract(deob, layered=None) -> Extracted:
 
     states = _scope_states(layered)
     groups, variables, revealed = [], {}, []
+    revealed_seen: set = set()
     producers: dict[tuple[str, str], list] = {}
     sources: dict[tuple[str, str], set] = {}
     for art in layered.artifacts:
@@ -115,16 +120,27 @@ def extract(deob, layered=None) -> Extracted:
         for name, value in traced.variables.items():
             key = name if name not in variables or variables[name] == value else f"{name}@layer{art.id}"
             variables.setdefault(key, value)
-        revealed += [s for s in traced.revealed_strings if s not in revealed]
+        fresh = [s for s in traced.revealed_strings if s not in revealed_seen]
+        revealed += fresh
+        revealed_seen.update(fresh)
     findings = PlagGrep.merge(groups)
+    lowered: dict[int, str] = {}
     for f in findings:
         arts = producers.get((f.type, f.value.lower())) or [layered.root]
-        needles = {f.value.lower(), PlagGrep.refang(f.value).lower()}
-        holding = [a for a in arts if any(n in a.final.lower() for n in needles)]
-        chosen = max(holding, key=lambda a: (a.depth, a.id)) if holding else min(arts, key=lambda a: (a.depth, a.id))
+        if len(arts) == 1:
+            chosen = arts[0]
+        else:
+            needles = {f.value.lower(), PlagGrep.refang(f.value).lower()}
+            for a in arts:
+                if a.id not in lowered:
+                    lowered[a.id] = a.final.lower()
+            holding = [a for a in arts if any(n in lowered[a.id] for n in needles)]
+            chosen = (max(holding, key=lambda a: (a.depth, a.id)) if holding
+                      else min(arts, key=lambda a: (a.depth, a.id)))
         f.layer = layered.layer_path(chosen.id)
-    findings, suppressed = _drop_fragments(findings, sources)
-    return Extracted(findings, variables, revealed, suppressed)
+    unchecked: list = []
+    findings, suppressed = _drop_fragments(findings, sources, unchecked)
+    return Extracted(findings, variables, revealed, suppressed, sum(unchecked))
 
 
 # Indicators of one family can be pieces of each other; an address is never a piece of a name.
@@ -132,7 +148,37 @@ _FAMILY = {"url": "name", "domain": "name", "email": "name", "ip": "address", "i
            "ipv6_port": "address"}
 
 
-def _drop_fragments(findings: list, sources: dict) -> tuple[list, list]:
+# Characters of indicator text one run may read looking for the whole that holds a piece.
+# At about 2.4 GB/s this is a few seconds; it is enough to check some 20,000 split
+# indicators exactly, and past it the rest stay in the findings (see unchecked_fragments).
+FRAGMENT_SCAN_BUDGET = 8_000_000_000
+_NUL = "\x00"
+
+
+class _Wholes:
+    """The whole indicators of one family, shortest first, as one string. A piece
+    that occurs in it first occurs inside the shortest whole that holds it, which is
+    the whole it is reported as a piece of."""
+
+    def __init__(self, group: list):
+        keyed = sorted((len(g.value), g.value.lower(), k) for k, g in enumerate(group))
+        self.group = [group[k] for _n, _v, k in keyed]
+        self.values = [v for _n, v, _k in keyed]
+        self.text = _NUL.join(self.values)
+        self.starts = list(accumulate((len(v) + 1 for v in self.values), initial=0))
+
+    def parent_of(self, needle: str) -> tuple:
+        """(the shortest whole holding `needle`, or None; characters read to find out)."""
+        if _NUL in needle:
+            return next(((g, len(self.text)) for g, v in zip(self.group, self.values) if needle in v),
+                        (None, len(self.text)))
+        at = self.text.find(needle)
+        if at < 0:
+            return None, len(self.text)
+        return self.group[bisect.bisect_right(self.starts, at) - 1], at + len(needle)
+
+
+def _drop_fragments(findings: list, sources: dict, unchecked_out: list | None = None) -> tuple[list, list]:
     """Pieces of a split indicator, taken out of the findings.
 
     The original text of each layer is scanned too, so `'http://ex' + 'ample.com'`
@@ -141,25 +187,38 @@ def _drop_fragments(findings: list, sources: dict) -> tuple[list, list]:
     produced (in every layer that produced it) and that sits inside a whole
     one of the same family a resolved or deobfuscated text produced is a
     fragment. One that also appears as a complete match in resolved or
-    deobfuscated text is never one. Returns (kept, suppressed records)."""
-    wholes = [f for f in findings if f.type in _FAMILY
-              and sources.get((f.type, f.value.lower()), set()) - {"original"}]
+    deobfuscated text is never one. Returns (kept, suppressed records). The
+    search reads at most FRAGMENT_SCAN_BUDGET characters; an indicator it did
+    not get to stays in the findings, and their number is appended to
+    `unchecked_out`."""
+    by_family: dict[str, list] = {}
+    for f in findings:
+        family = _FAMILY.get(f.type)
+        if family and sources.get((f.type, f.value.lower()), set()) - {"original"}:
+            by_family.setdefault(family, []).append(f)
+    wholes = {family: _Wholes(group) for family, group in by_family.items()}
     kept, suppressed = [], []
+    budget, unchecked = FRAGMENT_SCAN_BUDGET, 0
     for f in findings:
         family = _FAMILY.get(f.type)
         labels = sources.get((f.type, f.value.lower()))
-        if family is None or not labels or labels - {"original"}:
+        if family is None or not labels or labels - {"original"} or family not in wholes:
             kept.append(f)
             continue
-        needle = f.value.lower()
-        parents = [g for g in wholes if _FAMILY[g.type] == family and needle in g.value.lower()]
-        if not parents:
+        if budget <= 0:
+            unchecked += 1
             kept.append(f)
             continue
-        parent = min(parents, key=lambda g: (len(g.value), g.value.lower()))
+        parent, read = wholes[family].parent_of(f.value.lower())
+        budget -= read
+        if parent is None:
+            kept.append(f)
+            continue
         suppressed.append({"type": f.type, "value": f.value, "fragment_of": parent.value,
                            "layer_path": f.layer or "1"})
     suppressed.sort(key=lambda s: (s["type"], s["value"].lower()))
+    if unchecked and unchecked_out is not None:
+        unchecked_out.append(unchecked)
     return kept, suppressed
 
 
@@ -237,6 +296,12 @@ def run_analysis(
             f"and never looked up: " + ", ".join(f"{s['value']} (of {s['fragment_of']})"
                                                  for s in found.suppressed[:6])
             + (" ..." if len(found.suppressed) > 6 else "")
+        )
+    if found.unchecked_fragments:
+        pass_log.append(
+            f"Fragments: the search for pieces of split indicators reached its limit; "
+            f"{found.unchecked_fragments} indicator(s) found only in the original text were not checked and stay "
+            f"in the findings"
         )
     layers = PlagLayered.canonical(layered, findings, found.suppressed) if layered is not None else None
 
