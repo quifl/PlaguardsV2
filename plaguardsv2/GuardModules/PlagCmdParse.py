@@ -25,6 +25,8 @@ Everything here is reading; no command is executed.
 """
 from __future__ import annotations
 
+import bisect
+import itertools
 import re
 from dataclasses import dataclass, field
 
@@ -36,6 +38,7 @@ MAX_VALUE_LEN = 32_767     # cmd.exe's limit for one variable
 MAX_LINE_LEN = 8_191       # cmd.exe's limit for one command line after expansion
 MAX_LINES = 20_000         # lines with something on them; blank padding does not count
 MAX_CALL_DEPTH = 32
+MAX_STAGES_PER_COMMAND = 16
 MAX_FOR_ITEMS = 256
 
 # Stock Windows values, used only when the script never sets the name itself.
@@ -277,8 +280,12 @@ def _redirects(text: str, specials, start: int, end: int) -> list[tuple[int, int
     target), as spans relative to `start`."""
     spans: list[tuple[int, int]] = []
     covered = -1
-    for pos, ch in specials:
-        if ch not in "<>" or not start <= pos < end or pos < covered:
+    # `specials` is sorted by position: only the ones inside the command are read.
+    for k in range(bisect.bisect_left(specials, (start, "")), len(specials)):
+        pos, ch = specials[k]
+        if pos >= end:
+            break
+        if ch not in "<>" or pos < covered:
             continue
         a = pos
         if pos > start and text[pos - 1].isdigit() and (pos - 1 == start or text[pos - 2] in " \t"):
@@ -300,12 +307,14 @@ def split_commands(text: str, specials, blocks: list) -> list[_Cmd]:
     cmds: list[_Cmd] = []
     start, op = 0, ""
     literal = 0
+    # How many open blocks make a command conditional, kept as blocks open and
+    # close so a deep nest is not recounted for every command.
+    conditional_blocks = sum(1 for b in blocks if b not in ("group", "for"))
 
     def cmd(end, **kw) -> _Cmd:
         # A FOR body is not conditional in itself: the loop runs it once per
         # item, and the parser decides from the items whether that is known.
-        made = _Cmd(start, end, op, depth=len(blocks),
-                    conditional=any(b not in ("group", "for") for b in blocks), **kw)
+        made = _Cmd(start, end, op, depth=len(blocks), conditional=conditional_blocks > 0, **kw)
         cmds.append(made)
         return made
 
@@ -329,6 +338,7 @@ def split_commands(text: str, specials, blocks: list) -> list[_Cmd]:
                 kind = "if" if head.group("if") else ("for" if head.group("for") else "else")
                 cmd(pos, opens=kind)
                 blocks.append(kind)
+                conditional_blocks += kind not in ("group", "for")
                 start, op = pos + 1, ""
             else:
                 literal += 1
@@ -337,7 +347,7 @@ def split_commands(text: str, specials, blocks: list) -> list[_Cmd]:
                 literal -= 1
             elif blocks:
                 cmd(pos, closes=1)
-                blocks.pop()
+                conditional_blocks -= blocks.pop() not in ("group", "for")
                 start, op = pos + 1, ""
         k += 1
     cmd(len(text))
@@ -738,14 +748,17 @@ def _stages(segment: str, base: int, state: _State) -> None:
     spans in the parsed output (`base` is where the segment sits)."""
     regions = PlagShellArgs.dq_regions(segment)
     end_of = len(segment)
-    for m in _CMD_C_RE.finditer(segment):
+    # Each later `cmd /c` sits inside the first one's command, which runs to the
+    # end of the segment and is read again as a layer of its own: only the first
+    # few are worth reading here.
+    for m in itertools.islice(_CMD_C_RE.finditer(segment), MAX_STAGES_PER_COMMAND):
         inside = PlagShellArgs.container(regions, m.start())
         limit = PlagShellArgs._inner_end(segment, inside) if inside else end_of
         start, stop, body = stage_body(segment, m.end(), limit)
         inherit = stage_inherit(m.group("switches"), state.variables, state.unknown)
         state.stages.append((base + start, base + stop, body, Lang.BATCH, "cmd /c", inherit,
                              segment[start:stop]))
-    for m in _MSHTA_RE.finditer(segment):
+    for m in itertools.islice(_MSHTA_RE.finditer(segment), MAX_STAGES_PER_COMMAND):
         start = m.end()
         quoted = start < end_of and segment[start] == '"'
         if quoted:

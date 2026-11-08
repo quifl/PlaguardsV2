@@ -19,8 +19,6 @@ from .PlagArtifact import Lang
 from .PlagPassApi import Kind, Pass, PassResult, Record
 from .PlagShellArgs import ShellStage, build_result
 
-_HERE_RE = re.compile(r"@(?P<q>['\"])[ \t]*\r?\n(?P<body>.*?)\r?\n(?P=q)@", re.DOTALL)
-
 
 def _js_requote(value: str, quote: str) -> str:
     return value.replace("\\", "\\\\").replace(quote, "\\" + quote).replace("\n", "\\n").replace("\r", "\\r")
@@ -96,16 +94,16 @@ def literal_value(text: str, start: int) -> tuple[str, int] | None:
     if start >= len(text):
         return None
     if text[start] == "@":
-        here = _HERE_RE.match(text, start)
+        here = PlagLiteral.match_here(text, start)
         if here is None:
             return None
-        body = here.group("body")
-        if here.group("q") == "'":
-            return body, here.end()
+        quote, body, end = here
+        if quote == "'":
+            return body, end
         if "$(" in body:
             return None
         value = PlagEval.expand_double_quoted(body, {})
-        return (value, here.end()) if isinstance(value, str) else None
+        return (value, end) if isinstance(value, str) else None
     if text[start] not in "'\"":
         return None
     end = PlagScan.literal_end(text, start)

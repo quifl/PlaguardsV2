@@ -13,6 +13,7 @@ of them is never mistaken for code. Nothing is executed.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from .PlagArtifact import Lang
 from .PlagPassApi import Kind, Pass, PassResult, Record
@@ -106,9 +107,15 @@ def _expression_end(text: str, j: int, depth: int) -> int:
     return n
 
 
-def scan(text: str) -> list[tuple[str, int, int]]:
+@lru_cache(maxsize=4)
+def scan(text: str) -> tuple[tuple[str, int, int], ...]:
     """(kind, start, end) for every string ("str"), template literal ("tpl"),
-    regular expression ("regex") and comment ("comment"), in order."""
+    regular expression ("regex") and comment ("comment"), in order. Memoised,
+    as a tuple: every pass of a round reads the same text."""
+    return tuple(_scan(text))
+
+
+def _scan(text: str) -> list[tuple[str, int, int]]:
     out: list[tuple[str, int, int]] = []
     i, n = 0, len(text)
     last = before_last = ""     # the last two significant code characters

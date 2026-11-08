@@ -17,6 +17,8 @@ from .PlagArtifact import Lang
 
 MIN_SCORE = 3.0
 _F = re.IGNORECASE | re.MULTILINE
+# A line-anchored marker allows blanks and tabs in front, never `\s*`: that also
+# crosses newlines, and every line start in a long run of them would scan the rest.
 
 _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
     # (pattern, weight per hit, max hits counted)
@@ -35,12 +37,12 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\$_\b|\$true\b|\$false\b|\$null\b", _F), 1, 3),
     ],
     Lang.BATCH: [
-        (re.compile(r"^\s*@?echo\s+off\b", _F), 5, 1),
-        (re.compile(r"^\s*set\s+(?:/[ap]\s+)?\"?[\w#$.-]+=", _F), 2, 4),
+        (re.compile(r"^[ \t]*@?echo\s+off\b", _F), 5, 1),
+        (re.compile(r"^[ \t]*set\s+(?:/[ap]\s+)?\"?[\w#$.-]+=", _F), 2, 4),
         (re.compile(r"%[A-Za-z_][\w#$.-]*(?::~-?\d+(?:,-?\d+)?|:[^%=\n]*=[^%\n]*)?%", _F), 1.5, 4),
         (re.compile(r"\bsetlocal\b|\bendlocal\b", _F), 3, 1),
-        (re.compile(r"^\s*(?:rem\b|::)", _F), 2, 1),
-        (re.compile(r"\bgoto\s+:?\w+|\bcall\s+:\w+|^\s*:\w+\s*$|%~[a-z]*\d", _F), 2, 2),
+        (re.compile(r"^[ \t]*(?:rem\b|::)", _F), 2, 1),
+        (re.compile(r"\bgoto\s+:?\w+|\bcall\s+:\w+|^[ \t]*:\w+[ \t]*$|%~[a-z]*\d", _F), 2, 2),
         (re.compile(r"\w\^\w|\^[&|<>]", _F), 1, 2),
         (re.compile(r"\bfor\s+/[fdlr]\b", _F), 3, 1),
     ],
@@ -62,19 +64,19 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         # name['member'](...) on a bare identifier: the computed call JScript droppers use.
         (re.compile(r"(?<![\w$.])[A-Za-z_]\w*\s*\[\s*(?:'[^'\n]*'|\"[^\"\n]*\")\s*\]\s*\(", re.MULTILINE), 2, 1),
         (re.compile(r"\bWScript\.(?!Echo\b)\w+\s*\(", _F), 1, 1),
-        (re.compile(r";\s*$", _F), 0.5, 4),
+        (re.compile(r";[ \t]*$", _F), 0.5, 4),
     ],
     Lang.VBSCRIPT: [
-        (re.compile(r"^\s*Dim\s+\w+", _F), 3, 1),
-        (re.compile(r"^\s*Set\s+\w+\s*=\s*(?:CreateObject|GetObject|New)\b", _F), 3, 1),
-        (re.compile(r"^\s*(?:(?:Public|Private)\s+)?(?:Const|CONST)\s+\w+\s*=", re.MULTILINE), 3, 1),
+        (re.compile(r"^[ \t]*Dim\s+\w+", _F), 3, 1),
+        (re.compile(r"^[ \t]*Set\s+\w+\s*=\s*(?:CreateObject|GetObject|New)\b", _F), 3, 1),
+        (re.compile(r"^[ \t]*(?:(?:Public|Private)\s+)?(?:Const|CONST)\s+\w+\s*=", re.MULTILINE), 3, 1),
         (re.compile(r"\bWScript\.Echo\s+[^(\s]", _F), 2, 1),
         (re.compile(r"\bCreateObject\s*\(", _F), 2, 1),
         (re.compile(r"\bChrW?\$?\s*\(", _F), 1.5, 2),
         (re.compile(r"\bEnd\s+(?:Sub|Function|If)\b", _F), 3, 1),
         (re.compile(r"\bExecute(?:Global)?\b|\bStrReverse\s*\(|\bvbCrLf\b|\bMsgBox\b", _F), 2, 2),
         (re.compile(r"\"\s*&\s*(?:\"|\w)", _F), 1, 3),
-        (re.compile(r"^\s*'", _F), 0.5, 2),
+        (re.compile(r"^[ \t]*'", _F), 0.5, 2),
     ],
     Lang.HTA: [
         (re.compile(r"<\s*hta:application\b", _F), 10, 1),

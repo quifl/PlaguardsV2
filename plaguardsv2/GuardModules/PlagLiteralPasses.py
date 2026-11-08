@@ -516,6 +516,120 @@ def _literal_group(found, m: re.Match, group: str) -> bool:
     return k < len(found.literals) and found.literals[k][0] == m.start(group) and found.literals[k][1] == m.end(group)
 
 
+class PsConcat(Pass):
+    """`'a' + 'b'` -> `'ab'` between two whole literals. The legacy pass is a
+    regular expression that tries every position, so a long run of quotes made
+    it quadratic; this one reads the literals the lexer found and the text
+    between each neighbouring pair."""
+
+    id = "ps.concat"
+    kind = Kind.FOLD
+    languages = Lang.PS_LIKE
+    replaces = ("legacy.ps.fold_string_concatenation",)
+    literals = "concat"
+    label = "folded literal string concatenation"
+    _PLUS_RE = re.compile(r"\s*\+\s*")
+
+    def apply(self, text, ctx):
+        if "+" not in text:
+            return PassResult()
+        spans = PlagDeobfus._find_string_spans(text)
+        edits, i = [], 0
+        while i + 1 < len(spans):
+            (first_start, first_end), (second_start, second_end) = spans[i], spans[i + 1]
+            if self._PLUS_RE.fullmatch(text, first_end, second_start) is None:
+                i += 1
+                continue
+            joined = (PlagDeobfus._unescape_ps_string(text[first_start:first_end])
+                      + PlagDeobfus._unescape_ps_string(text[second_start:second_end]))
+            edits.append((first_start, second_end, PlagDeobfus._make_ps_literal(joined)))
+            i += 2
+        return _result(text, edits, self.label, f"{len(edits)} pair(s)")
+
+
+class PsIndex(Pass):
+    """`'abc'[1]` -> `'b'`."""
+
+    id = "ps.index"
+    kind = Kind.FOLD
+    languages = Lang.PS_LIKE
+    replaces = ("legacy.ps.resolve_string_indexing",)
+    label = "resolved literal string indexing"
+    _INDEX_RE = re.compile(r"\s*\[\s*(-?\d+)\s*\]")
+
+    def apply(self, text, ctx):
+        if "[" not in text:
+            return PassResult()
+        edits = []
+        for start, end in PlagDeobfus._find_string_spans(text):
+            m = self._INDEX_RE.match(text, end)
+            if m is None:
+                continue
+            try:
+                char = PlagDeobfus._unescape_ps_string(text[start:end])[int(m.group(1))]
+            except IndexError:
+                continue
+            edits.append((start, m.end(), PlagDeobfus._make_ps_literal(char)))
+        return _result(text, edits, self.label, f"{len(edits)} index(es)")
+
+
+class PsFormat(Pass):
+    """`'{0}.com' -f 'example'` -> `'example.com'`, with whole literals as the
+    format and every argument, and the call ending its expression."""
+
+    id = "ps.format"
+    kind = Kind.FOLD
+    languages = Lang.PS_LIKE
+    replaces = ("legacy.ps.fold_format_operator",)
+    label = "folded -f format operator on literals"
+    _OP_RE = re.compile(r"\s*-f\s*", re.IGNORECASE)
+    _COMMA_RE = re.compile(r"\s*,\s*")
+    _END_RE = re.compile(r"\s*(?=[)\];]|\n|$)")
+    _SLOT_RE = re.compile(r"\{(\d+)\}")
+
+    def apply(self, text, ctx):
+        if "-f" not in text.lower():
+            return PassResult()
+        spans = PlagDeobfus._find_string_spans(text)
+        by_start = {start: k for k, (start, _end) in enumerate(spans)}
+        edits, placeholders, k = [], 0, 0
+        while k < len(spans):
+            start, end = spans[k]
+            op = self._OP_RE.match(text, end)
+            first = by_start.get(op.end()) if op else None
+            if first is None:
+                k += 1
+                continue
+            last = first
+            while True:
+                comma = self._COMMA_RE.match(text, spans[last][1])
+                nxt = by_start.get(comma.end()) if comma else None
+                if nxt is None:
+                    break
+                last = nxt
+            tail = self._END_RE.match(text, spans[last][1])
+            if tail is None:
+                k += 1
+                continue
+            args = [PlagDeobfus._unescape_ps_string(text[a:b]) for a, b in spans[first:last + 1]]
+            used = 0
+
+            def slot(pm: re.Match) -> str:
+                nonlocal used
+                index = int(pm.group(1))
+                if 0 <= index < len(args):
+                    used += 1
+                    return args[index]
+                return pm.group(0)
+
+            result = self._SLOT_RE.sub(slot, PlagDeobfus._unescape_ps_string(text[start:end]))
+            if used:
+                placeholders += used
+                edits.append((start, tail.end(), PlagDeobfus._make_ps_literal(result)))
+            k = last + 1
+        return _result(text, edits, self.label, f"{placeholders} placeholder(s)")
+
+
 class PsBxor(Pass):
     """`[char](104 -bxor 5)` -> a literal, where the call is code."""
 
@@ -572,4 +686,7 @@ def ps_replacements() -> dict[str, list[Pass]]:
     return {
         "legacy.ps.resolve_char_codes": [PsCharCodes()],
         "legacy.ps.resolve_bxor": [PsBxor()],
+        "legacy.ps.fold_string_concatenation": [PsConcat()],
+        "legacy.ps.resolve_string_indexing": [PsIndex()],
+        "legacy.ps.fold_format_operator": [PsFormat()],
     }

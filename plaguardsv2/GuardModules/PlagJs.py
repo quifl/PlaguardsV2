@@ -66,9 +66,10 @@ _UNESCAPE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# var x = "literal";  /  x = 'literal'
+# var x = "literal";  /  x = 'literal'. The two blank runs are possessive: a line of
+# nothing but blanks would otherwise be tried at every split between them.
 _ASSIGN_RE = re.compile(
-    rf"^(\s*(?:var|let|const)?\s*)([A-Za-z_$][\w$]*)(\s*=\s*)({_LITERAL})(\s*;?\s*)$"
+    rf"^(\s*+(?:var|let|const)?\s*+)([A-Za-z_$][\w$]*)(\s*=\s*)({_LITERAL})(\s*;?\s*)$"
 )
 # A bare name, not a property access or another declaration.
 _USE_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$]*\s*=[^=])(?![\w$])")

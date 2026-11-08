@@ -11,6 +11,7 @@ string. Nothing is executed.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from . import PlagVbs
 from .PlagArtifact import Lang
@@ -20,8 +21,14 @@ from .PlagShellArgs import ShellStage, build_result
 _REM_RE = re.compile(r"rem(?=[ \t]|$)", re.IGNORECASE | re.MULTILINE)
 
 
-def scan(text: str) -> list[tuple[str, int, int]]:
-    """(kind, start, end) for every string ("str") and comment ("comment")."""
+@lru_cache(maxsize=4)
+def scan(text: str) -> tuple[tuple[str, int, int], ...]:
+    """(kind, start, end) for every string ("str") and comment ("comment").
+    Memoised, as a tuple: every pass of a round reads the same text."""
+    return tuple(_scan(text))
+
+
+def _scan(text: str) -> list[tuple[str, int, int]]:
     out: list[tuple[str, int, int]] = []
     i, n = 0, len(text)
     statement_start = True
@@ -105,8 +112,11 @@ _CONST = r"(?P<name>vbCrLf|vbNewLine|vbLf|vbCr|vbTab)(?![\w])"
 _CONST_AFTER_RE = re.compile(rf"(?P<lit>{_LIT})[ \t]*&[ \t]*{_CONST}", re.IGNORECASE)
 _CONST_BEFORE_RE = re.compile(rf"(?<![\w.]){_CONST}[ \t]*&[ \t]*(?P<lit>{_LIT})", re.IGNORECASE)
 # `+` concatenates two strings; with a number on either side it adds. Fold only
-# a pair that starts its expression and is not bound tighter to its right.
-_PLUS_RE = re.compile(rf"(?P<a>{_LIT})[ \t]*\+[ \t]*(?P<b>{_LIT})")
+# a run that starts its expression and is not bound tighter to its right. The
+# whole run goes at once: folded a pair at a time, a chain of n literals took n
+# rounds.
+_PLUS_RE = re.compile(rf"{_LIT}(?:[ \t]*\+[ \t]*{_LIT})+")
+_LIT_RE = re.compile(_LIT)
 _PLUS_LEFT_OK = set("=(,&:\n")
 _PLUS_RIGHT_STOP_RE = re.compile(r"[ \t]*(?:[*/\\^]|mod\b)", re.IGNORECASE)
 
@@ -131,11 +141,13 @@ class VbsLiteralFold(Pass):
                 word = re.search(r"[A-Za-z_]\w*$", skel[max(0, k - 40):k + 1])
                 if word is None or word.group(0).lower() == "mod" or k + 1 == m.start():
                     continue
+            spans = [(x.start() + m.start(), x.end() + m.start()) for x in _LIT_RE.finditer(skel[m.start():m.end()])]
             if _PLUS_RIGHT_STOP_RE.match(skel, m.end()):
+                spans.pop()         # the last literal belongs to what follows it
+            if len(spans) < 2:
                 continue
-            a = PlagVbs._unquote(text[m.start("a"):m.end("a")])
-            b = PlagVbs._unquote(text[m.start("b"):m.end("b")])
-            edits.append((m.start(), m.end(), PlagVbs._quote(a + b)))
+            value = "".join(PlagVbs._unquote(text[first:last]) for first, last in spans)
+            edits.append((spans[0][0], spans[-1][1], PlagVbs._quote(value)))
         for pattern, after in ((_CONST_AFTER_RE, True), (_CONST_BEFORE_RE, False)):
             for m in pattern.finditer(skel):
                 value = PlagVbs._unquote(text[m.start("lit"):m.end("lit")])
