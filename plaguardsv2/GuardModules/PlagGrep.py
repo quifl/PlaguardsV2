@@ -624,25 +624,36 @@ def _mask_construction_inputs(text: str) -> str:
     return _CONSTRUCTION_INPUT_RE.sub(repl, text)
 
 
-def scan(original: str, deobfuscated: str, resolved: str = "") -> list[Finding]:
+def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict | None = None,
+         trim_escapes: bool = False) -> list[Finding]:
     """Scan the original and deobfuscated text, plus (optionally) the block
     of statically resolved variable values produced by PlagTrace - that is
     where IOCs assembled from concatenation/encoding finally become
-    visible."""
+    visible.
+
+    `sources_out`, when given, is filled with which texts produced each
+    finding: {(type, value.lower()): {"resolved", "deobfuscated", "original"}}.
+    It changes nothing in the result. `trim_escapes` ends a URL before the
+    backslash an escaped quote leaves behind (`'http://a.example\\'`); the
+    layered pipeline asks for it, the legacy one does not."""
     findings: dict[tuple[str, str], Finding] = {}
+    source = ""
 
     def add(f: Finding):
         key = (f.type, f.value.lower())
+        if sources_out is not None:
+            sources_out.setdefault(key, set()).add(source)
         if key not in findings:
             findings[key] = f
 
     # Resolved values first: the same indicator found there and in the raw
     # text is kept from there, where it is already whole.
-    sources = [deobfuscated, _mask_construction_inputs(original)]
+    sources = [("deobfuscated", deobfuscated), ("original", _mask_construction_inputs(original))]
     if resolved:
-        sources.insert(0, resolved)
+        sources.insert(0, ("resolved", resolved))
+    url_trim = ".,;)\\" if trim_escapes else ".,;)"
 
-    for raw_text in sources:
+    for source, raw_text in sources:
         text = refang(raw_text)
         was_defanged = text != raw_text
 
@@ -688,7 +699,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "") -> list[Finding]:
                          description="A named mutex/kernel object, frequently used as an infection marker."))
 
         for m in _URL_RE.finditer(text):
-            add(Finding("url", m.group(0).rstrip(".,;)"), _context(text, m.start(), m.end()),
+            add(Finding("url", m.group(0).rstrip(url_trim), _context(text, m.start(), m.end()),
                          defanged=was_defanged))
 
         for m in _DOMAIN_RE.finditer(text):
@@ -768,6 +779,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "") -> list[Finding]:
     # are excluded: a 95-character Monero address is also a legal Base64 run.
     residual_sources = [t for t in (deobfuscated, resolved) if t]
     wallet_values = {f.value for f in findings.values() if f.type == "crypto_wallet"}
+    source = "deobfuscated"
     for blob_finding in _residual_b64_findings(residual_sources, wallet_values):
         add(blob_finding)
 

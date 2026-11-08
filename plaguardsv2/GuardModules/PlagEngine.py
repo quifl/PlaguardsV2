@@ -25,6 +25,8 @@ class Extracted:
     findings: list
     variables: dict
     revealed: list
+    # Layered only: indicators that are pieces of a split value (see _drop_fragments).
+    suppressed: list = dataclasses.field(default_factory=list)
 
 
 def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None,
@@ -90,6 +92,7 @@ def extract(deob, layered=None) -> Extracted:
     states = _scope_states(layered)
     groups, variables, revealed = [], {}, []
     producers: dict[tuple[str, str], list] = {}
+    sources: dict[tuple[str, str], set] = {}
     for art in layered.artifacts:
         if isinstance(art.content, bytes):
             continue
@@ -98,7 +101,11 @@ def extract(deob, layered=None) -> Extracted:
         if inherited:
             # The parent's values were scanned with the parent; keep what this layer made.
             traced.variables = {k: v for k, v in traced.variables.items() if inherited.get(k) != v}
-        group = PlagGrep.scan(art.content, art.final, PlagTrace.enrichment_text(traced))
+        found_in: dict = {}
+        group = PlagGrep.scan(art.content, art.final, PlagTrace.enrichment_text(traced),
+                              sources_out=found_in, trim_escapes=True)
+        for key, labels in found_in.items():
+            sources.setdefault(key, set()).update(labels)
         groups.append(group)
         for f in group:
             producers.setdefault((f.type, f.value.lower()), []).append(art)
@@ -113,7 +120,44 @@ def extract(deob, layered=None) -> Extracted:
         holding = [a for a in arts if any(n in a.final.lower() for n in needles)]
         chosen = max(holding, key=lambda a: (a.depth, a.id)) if holding else min(arts, key=lambda a: (a.depth, a.id))
         f.layer = layered.layer_path(chosen.id)
-    return Extracted(findings, variables, revealed)
+    findings, suppressed = _drop_fragments(findings, sources)
+    return Extracted(findings, variables, revealed, suppressed)
+
+
+# Indicators of one family can be pieces of each other; an address is never a piece of a name.
+_FAMILY = {"url": "name", "domain": "name", "email": "name", "ip": "address", "ip_port": "address",
+           "ipv6_port": "address"}
+
+
+def _drop_fragments(findings: list, sources: dict) -> tuple[list, list]:
+    """Pieces of a split indicator, taken out of the findings.
+
+    The original text of each layer is scanned too, so `'http://ex' + 'ample.com'`
+    yields `http://ex` beside the whole `http://example.com`, and a provider
+    would be asked about both. A network indicator that only an original text
+    produced (in every layer that produced it) and that sits inside a whole
+    one of the same family a resolved or deobfuscated text produced is a
+    fragment. One that also appears as a complete match in resolved or
+    deobfuscated text is never one. Returns (kept, suppressed records)."""
+    wholes = [f for f in findings if f.type in _FAMILY
+              and sources.get((f.type, f.value.lower()), set()) - {"original"}]
+    kept, suppressed = [], []
+    for f in findings:
+        family = _FAMILY.get(f.type)
+        labels = sources.get((f.type, f.value.lower()))
+        if family is None or not labels or labels - {"original"}:
+            kept.append(f)
+            continue
+        needle = f.value.lower()
+        parents = [g for g in wholes if _FAMILY[g.type] == family and needle in g.value.lower()]
+        if not parents:
+            kept.append(f)
+            continue
+        parent = min(parents, key=lambda g: (len(g.value), g.value.lower()))
+        suppressed.append({"type": f.type, "value": f.value, "fragment_of": parent.value,
+                           "layer_path": f.layer or "1"})
+    suppressed.sort(key=lambda s: (s["type"], s["value"].lower()))
+    return kept, suppressed
 
 
 def deobfuscate_view(text: str, pipeline: str | None = None, filename: str | None = None) -> dict:
@@ -183,7 +227,14 @@ def run_analysis(
             f"Variable tracing: reconstructed {len(found.revealed)} interpolated "
             f"string(s) once their variables were known"
         )
-    layers = PlagLayered.canonical(layered, findings) if layered is not None else None
+    if found.suppressed:
+        pass_log.append(
+            f"Fragments: {len(found.suppressed)} piece(s) of a split indicator left out of the findings "
+            f"and never looked up: " + ", ".join(f"{s['value']} (of {s['fragment_of']})"
+                                                 for s in found.suppressed[:6])
+            + (" ..." if len(found.suppressed) > 6 else "")
+        )
+    layers = PlagLayered.canonical(layered, findings, found.suppressed) if layered is not None else None
 
     # The IOC check is part of the analysis: every indicator is looked up unless
     # the analyst opted out for an offline run.
@@ -257,6 +308,7 @@ def run_analysis(
         "status": "completed",
         "pipeline": pipeline,
         "layers": layers,
+        "suppressed_fragments": found.suppressed,
     }
 
 

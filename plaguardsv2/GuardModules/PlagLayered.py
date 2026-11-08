@@ -643,9 +643,11 @@ def render(artifacts: list[Artifact], attr: str = "final") -> str:
     return "\n\n".join(blocks)
 
 
-def canonical(result: LayeredResult, findings=()) -> dict:
+def canonical(result: LayeredResult, findings=(), suppressed=()) -> dict:
     """The canonical JSON report: the tree, every transform, every indicator
-    with the layer it came from. Reports and exports render from this."""
+    with the layer it came from, and the fragments of split indicators that
+    were left out ({type, value, fragment_of, layer_path}). Reports and
+    exports render from this."""
     layer_ids = {result.layer_path(art.id): art.id for art in result.artifacts}
     iocs, rules = [], []
     for f in findings:
@@ -674,6 +676,7 @@ def canonical(result: LayeredResult, findings=()) -> dict:
             "iteration": t.iteration, "before_preview": t.before, "after_preview": t.after,
         } for t in result.transforms],
         "iocs": iocs,
+        "suppressed_fragments": [dict(s) for s in suppressed],
         "findings": rules,
         "residual_blobs": [{"offset": b.offset, "length": b.length, "entropy": b.entropy, "reason": b.reason}
                            for b in result.view.residual_blobs],
