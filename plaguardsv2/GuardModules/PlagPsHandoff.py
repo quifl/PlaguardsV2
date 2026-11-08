@@ -16,7 +16,7 @@ import re
 from . import (PlagCmdParse, PlagDeobfus, PlagEval, PlagJsLayer, PlagLiteral, PlagScan, PlagShellArgs, PlagVbs,
                PlagVbsLayer)
 from .PlagArtifact import Lang
-from .PlagPassApi import Kind, Pass, PassResult
+from .PlagPassApi import Kind, Pass, PassResult, Record
 from .PlagShellArgs import ShellStage, build_result
 
 _HERE_RE = re.compile(r"@(?P<q>['\"])[ \t]*\r?\n(?P<body>.*?)\r?\n(?P=q)@", re.DOTALL)
@@ -202,7 +202,8 @@ class IexHandoff(Pass):
     label = "opened script(s) run by Invoke-Expression / ScriptBlock as their own layer"
 
     def apply(self, text, ctx):
-        spans = PlagDeobfus._find_string_spans(text)
+        # Here-strings are literals too: `@'...'@ | iex` pipes one.
+        spans = [(s, e) for s, e, _k in PlagLiteral.scan(text, PlagLiteral.PS).literals]
         by_end = {span[1]: span for span in spans}
         stages = []
         calls = sorted([*_IEX_RE.finditer(text), *_INDIRECT_IEX_RE.finditer(text)], key=lambda m: m.start())
@@ -315,6 +316,79 @@ class PsCmdHandoff(Pass):
 
 def cmd_pass() -> Pass:
     return PsCmdHandoff()
+
+
+_HERE_ASSIGN_RE = re.compile(r"(?<![\w$])\$(?P<name>[A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*(?=@['\"][ \t]*\r?\n)")
+_RUN = r"(?:Invoke-" r"Expression|iex)"
+_MAX_HERE_CHARS = 8 * 1024 * 1024
+
+
+def _not_a_plain_variable(text: str, name: str) -> bool:
+    """A name that is also a loop variable, a parameter or a reference."""
+    return re.search(rf"\bfor(?:each)?\s*\(\s*\${name}\b|\[ref\]\s*\${name}\b|\bparam\s*\([^)]*\${name}\b|"
+                     rf"\b(?:Set|New|Remove)-Variable\b[^\n;]*\b{name}\b", text, re.IGNORECASE) is not None
+
+
+class PsHereStringIex(Pass):
+    """`$s = @'...'@` then `iex $s`: a variable assigned once to a static
+    here-string, used as the whole argument of Invoke-Expression,
+    [ScriptBlock]::Create or `| iex`, is replaced by the here-string there, so
+    the handoff opens it like any other literal. Reassigned or partly dynamic
+    values stay as they are."""
+
+    id = "ps.here_string_iex"
+    kind = Kind.RESOLVE
+    languages = Lang.PS_LIKE
+    label = "resolved a here-string variable run by Invoke-Expression to its text"
+
+    def apply(self, text, ctx):
+        if "@'" not in text and '@"' not in text:
+            return PassResult()
+        found = PlagLiteral.scan(text, PlagLiteral.PS)
+        spans = [(s, e) for s, e, _k in found.literals]
+        assigned: dict[str, int] = {}
+        for m in PlagDeobfus._ASSIGN_COUNT_RE.finditer(text):
+            assigned[m.group(1)] = assigned.get(m.group(1), 0) + 1
+        values: dict[str, tuple[int, int]] = {}
+        for m in _HERE_ASSIGN_RE.finditer(text):
+            name = m.group("name")
+            if assigned.get(name) != 1 or PlagShellArgs.container(spans, m.start()) is not None:
+                continue
+            literal = literal_value(text, m.end())
+            if literal is None or literal[1] - m.end() > _MAX_HERE_CHARS or _not_a_plain_variable(text, name):
+                continue
+            if not _STATEMENT_END_RE.match(text, literal[1]):
+                continue
+            values[name] = (m.end(), literal[1])
+        edits = []
+        for name, (here_start, here_end) in values.items():
+            var = rf"(?P<var>\${re.escape(name)})(?![\w:])"
+            sites = (
+                rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]+(?:-Command[ \t]+)?{var}(?=[ \t]*(?:$|[;|}})\n]|\x00CMT))",
+                rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]*\([ \t]*{var}[ \t]*\)",
+                rf"\[(?:System\.Management\.Automation\.)?ScriptBlock\]::Create\s*\(\s*{var}\s*\)",
+                rf"{var}[ \t]*\|[ \t]*{_RUN}(?![\w-])",
+            )
+            for index, pattern in enumerate(sites):
+                for m in re.finditer(pattern, text, re.IGNORECASE | re.MULTILINE):
+                    at = m.start("var")
+                    if at < here_end or PlagShellArgs.container(spans, at) is not None:
+                        continue
+                    if index == 3:
+                        k = at - 1
+                        while k >= 0 and text[k] in " \t":
+                            k -= 1
+                        if k >= 0 and text[k] not in "\n;{(=":
+                            continue        # not the whole pipeline input
+                    edits.append((at, m.end("var"), text[here_start:here_end]))
+        if not edits:
+            return PassResult()
+        new = PlagLiteral.apply_edits(text, PlagLiteral.disjoint(edits))
+        return PassResult(new, records=[Record(self.label, f"{len(edits)} call(s)")])
+
+
+def here_pass() -> Pass:
+    return PsHereStringIex()
 
 
 def passes() -> list[Pass]:

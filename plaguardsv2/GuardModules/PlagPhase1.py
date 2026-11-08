@@ -56,7 +56,7 @@ def build_registry() -> Registry:
             replaced.append(p)
         else:
             ps_chain.append(p)
-    ps_chain.append(iex)
+    ps_chain += [PlagPsHandoff.here_pass(), iex]
 
     # The batch parser finds every handoff itself, with each command's bounds.
     parse, batch_handoff = PlagCmdParse.passes()
