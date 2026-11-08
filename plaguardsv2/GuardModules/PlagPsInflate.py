@@ -23,10 +23,25 @@ _B64_CALL_RE = re.compile(_FROM_B64 + r"(?P<q>['\"])(?P<b64>[A-Za-z0-9+/=\s]{16,
 _READ_ALL = ".read" "toend()"
 _READER_RE = re.compile(r"Stream" r"Reader", re.IGNORECASE)
 _DECOMPRESSOR_RE = re.compile(r"(?:Deflate|GZip)" r"Stream", re.IGNORECASE)
-_IEX_BEFORE_RE = re.compile(r"(?:Invoke-" r"Expression|iex)\s*\(?\s*$", re.IGNORECASE)
+_IEX_WORD_RE = re.compile(r"(?:Invoke-" r"Expression|iex)$", re.IGNORECASE)
+_IEX_WORD_LEN = len("Invoke-" "Expression")
 # A decoded value is a stage only if it reads as more than one word.
 _SEVERAL_WORDS_RE = re.compile(r"[\s;|]")
 _BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")
+
+
+def _follows_iex(text: str, end: int) -> bool:
+    """Does `iex` or `Invoke-Expression`, then blanks and at most one `(`, end
+    right at `end`? Read backwards from `end`: a search over text[:end] would
+    scan the whole prefix for every Base64 literal."""
+    i = end
+    while i > 0 and text[i - 1].isspace():
+        i -= 1
+    if i > 0 and text[i - 1] == "(":
+        i -= 1
+        while i > 0 and text[i - 1].isspace():
+            i -= 1
+    return _IEX_WORD_RE.search(text, max(0, i - _IEX_WORD_LEN), i) is not None
 
 
 def _inflated_text(out: bytes) -> str:
@@ -179,7 +194,7 @@ class FromBase64Layers(Pass):
                     return m.group(0)
                 if (_SEVERAL_WORDS_RE.search(decoded.strip())
                         and PlagRouter.identify(decoded) not in (Lang.TEXT, Lang.UNKNOWN)):
-                    run = _IEX_BEFORE_RE.search(current, 0, m.start()) is not None
+                    run = _follows_iex(current, m.start())
                     children.append(ChildSpec(
                         language="", content=decoded, edge=Edge.HANDOFF if run else Edge.DECODE,
                         detail="FromBase64String -> Invoke-Expression" if run else "FromBase64String",

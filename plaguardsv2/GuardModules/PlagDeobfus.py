@@ -468,6 +468,8 @@ def _unescape_ps_string(literal: str) -> str:
     body = literal[1:-1]
     if quote == "'":
         return body.replace("''", "'")
+    if "`" not in body and '""' not in body:
+        return body             # nothing to unescape: most long literals (Base64, paths)
     out = []
     i = 0
     escapes = {
