@@ -80,6 +80,7 @@ class CallOperatorLiteral(Pass):
     id = "ps.call_literal"
     kind = Kind.NORMALIZE
     languages = frozenset({Lang.POWERSHELL})
+    literals = "unquote"
     label = "unquoted command name(s) invoked through & or ."
 
     def apply(self, text, ctx):

@@ -45,6 +45,16 @@ _KINDS = {
     "resolve_variables": Kind.RESOLVE,
 }
 
+# Legacy passes that rewrite what is inside a string literal on purpose: they
+# fold `$( )` inside a double-quoted string (and inside the single-quoted copy
+# variable propagation makes of one), and join a Base64 literal wrapped over
+# several lines. The literal gate leaves them alone.
+_LITERALS = {
+    "fold_subexpressions": "off",
+    "_normalize_base64_whitespace": "off",
+    "_fold_string_concatenation": "concat",
+}
+
 _MODULE_PREFIX = {
     PlagJs.__name__: "legacy.js.",
     PlagVbs.__name__: "legacy.vbs.",
@@ -100,7 +110,7 @@ def wrap(label: str, fn, *, after=(), languages=None, fallback: bool = False) ->
         cls = LegacyMagicPass
     return cls(pass_id(fn), fn, label, kind=_KINDS.get(fn.__name__, Kind.FOLD),
                languages=languages if languages is not None else langs,
-               after=after, fallback=fallback)
+               after=after, fallback=fallback, literals=_LITERALS.get(fn.__name__, ""))
 
 
 def _chain(pairs, **kwargs) -> list[FunctionPass]:

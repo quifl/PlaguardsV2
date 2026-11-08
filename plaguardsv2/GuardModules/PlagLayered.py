@@ -31,6 +31,10 @@ SCHEMA_VERSION = "1.0"
 
 _PARSE_GATED = {Kind.NORMALIZE, Kind.FOLD, Kind.RESOLVE, Kind.STRUCTURAL}
 _TYPE_GATED = {Kind.FOLD, Kind.RESOLVE}
+# What a pass may do to string literals unless it says otherwise (Pass.literals):
+# a fold consumes whole literals, a normaliser keeps every literal's value, a
+# decoder rewrites literals by design.
+_LITERAL_POLICY = {Kind.FOLD: "fold", Kind.RESOLVE: "fold", Kind.NORMALIZE: "value"}
 _PROGRESS_KINDS = {Kind.DECODE, Kind.HANDOFF, Kind.EXTRACT}
 # The complexity rule judges rounds of pure folding only: expansion, decoding
 # and normalisation legitimately make text longer or busier on the way.
@@ -457,6 +461,9 @@ class _Run:
             checks.append(PlagGates.parse_gate(text, probe, language))
         if p.kind in _TYPE_GATED:
             checks.append(PlagGates.typed_literal_gate(text, probe, language))
+        policy = p.literals or _LITERAL_POLICY.get(p.kind, "")
+        if policy in ("fold", "concat", "value", "unquote") and not self.legacy and result.new_content is not None:
+            checks.append(PlagGates.literal_integrity_gate(text, probe, language, policy))
         for gate in checks:
             gates[gate.name] = gate.ok
             if not gate.ok:

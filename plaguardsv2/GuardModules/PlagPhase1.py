@@ -8,8 +8,8 @@ substitution visible in one place.
 """
 from __future__ import annotations
 
-from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagJsLayer, PlagPsHandoff, PlagPsInflate,
-               PlagPsNormalize, PlagVbsLayer)
+from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagJsLayer, PlagLiteralPasses, PlagPsHandoff,
+               PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
 from .PlagArtifact import Lang
 from .PlagPassApi import Registry
 
@@ -20,8 +20,23 @@ def _chain(passes) -> list:
     return passes
 
 
+def _splice(chain, replacements) -> tuple[list, list]:
+    """`chain` with each legacy pass that has a token-aware replacement swapped
+    for it, and the legacy passes swapped out (registered, but withdrawn by
+    the replacement's `replaces` wherever it applies)."""
+    out, swapped = [], []
+    for p in chain:
+        if p.id in replacements:
+            out.extend(replacements[p.id])
+            swapped.append(p)
+        else:
+            out.append(p)
+    return out, swapped
+
+
 def build_registry() -> Registry:
     registry = Registry()
+    swapped: list = []
 
     # The shell handoffs read PowerShell, and the command lines a JScript or
     # VBScript layer holds in its strings (`sh.Run "powershell -enc ..."`).
@@ -29,7 +44,9 @@ def build_registry() -> Registry:
     inflate, frombase64 = PlagPsInflate.passes()
     ps_chain = list(PlagPsNormalize.passes())
     replaced = []
-    for p in PlagAdapters.ps_passes():
+    ps_legacy, ps_swapped = _splice(PlagAdapters.ps_passes(), PlagLiteralPasses.ps_replacements())
+    swapped += ps_swapped
+    for p in ps_legacy:
         if p.id == "legacy.ps.decode_encoded_command":
             ps_chain += [enc, command]
             replaced.append(p)
@@ -48,9 +65,12 @@ def build_registry() -> Registry:
     standalone.id = "legacy.any.decode_standalone_payloads"
     batch_chain = [parse, batch_handoff]
 
-    js_chain = [*PlagAdapters.js_passes(), *PlagJsLayer.passes()]
+    js_legacy, js_swapped = _splice(PlagAdapters.js_passes(), PlagLiteralPasses.js_replacements())
+    js_chain = [*js_legacy, *PlagJsLayer.passes()]
     continuation, *vbs_layer = PlagVbsLayer.passes()
-    vbs_chain = [continuation, *PlagAdapters.vbs_passes(), *vbs_layer]
+    vbs_legacy, vbs_swapped = _splice(PlagAdapters.vbs_passes(), PlagLiteralPasses.vbs_replacements())
+    vbs_chain = [continuation, *vbs_legacy, *vbs_layer]
+    swapped += js_swapped + vbs_swapped
 
     for chain in (ps_chain, batch_chain, js_chain, vbs_chain):
         for p in _chain(chain):
@@ -59,7 +79,7 @@ def build_registry() -> Registry:
     enc.after = (*enc.after, "handoff.js", "handoff.vbs")
     registry.register(standalone)
     standalone.after = ()
-    for p in (*replaced, *PlagAdapters.cmd_passes()):
+    for p in (*replaced, *swapped, *PlagAdapters.cmd_passes()):
         p.after = ()
         registry.register(p)
     registry.register(PlagAdapters.magic_pass())

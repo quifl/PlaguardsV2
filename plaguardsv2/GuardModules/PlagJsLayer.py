@@ -206,9 +206,14 @@ def unquote(literal: str) -> str:
         if e in _SIMPLE_ESCAPES:
             out.append(_SIMPLE_ESCAPES[e])
             i += 2
-        elif e == "0" and not body[i + 2:i + 3].isdigit():
-            out.append("\0")
-            i += 2
+        elif e in "01234567":
+            # Legacy octal: up to three digits when the first is 0-3, else two.
+            digits, j = e, i + 2
+            while j < n and len(digits) < (3 if e in "0123" else 2) and body[j] in "01234567":
+                digits += body[j]
+                j += 1
+            out.append(chr(int(digits, 8)))
+            i = j
         elif e == "x" and _HEX2_RE.fullmatch(body, i + 2, i + 4):
             out.append(chr(int(body[i + 2:i + 4], 16)))
             i += 4
@@ -318,6 +323,7 @@ class JsMemberAccess(Pass):
     id = "js.member"
     kind = Kind.NORMALIZE
     languages = frozenset({Lang.JAVASCRIPT})
+    literals = "unquote"
     label = "rewrote computed member access with a literal name as dot access"
 
     def apply(self, text, ctx):

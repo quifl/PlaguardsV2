@@ -18,7 +18,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import PlagScan
+from . import PlagLiteral, PlagScan
 from .PlagArtifact import Lang
 
 _PAIRS = {")": "(", "]": "[", "}": "{"}
@@ -196,6 +196,23 @@ def typed_literal_gate(before: str, after: str, language: str = Lang.POWERSHELL)
         if len(pattern.findall(new)) > len(pattern.findall(old)):
             return GateResult("TypedLiteralGate", False, "string literal folded into a numeric context")
     return GateResult("TypedLiteralGate", True)
+
+
+def literal_integrity_gate(before: str, after: str, language: str, policy: str = "fold") -> GateResult:
+    """A rewrite must leave every string literal it did not consume whole alone.
+
+    A regex fold that starts or ends inside a literal keeps the quotes and the
+    brackets balanced, so ParseGate cannot see it; this reads both texts with
+    the language's own lexer and compares the literals around the change.
+    Policy "fold": operators and calls may consume whole literals. Policy
+    "concat": a fold that only joins literals, whose text must be kept.
+    "value": no literal may change its value. "unquote": a whole literal may
+    become code, with only the words it held. In-place decoders are exempt."""
+    fam = PlagLiteral.family(language)
+    if fam is None or policy not in ("fold", "concat", "value", "unquote"):
+        return GateResult("LiteralIntegrityGate", True, "not applicable")
+    reason = PlagLiteral.integrity(before, after, fam, policy)
+    return GateResult("LiteralIntegrityGate", reason is None, reason or "")
 
 
 _MAGIC = {

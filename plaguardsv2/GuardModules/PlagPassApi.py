@@ -108,6 +108,10 @@ class Pass:
     once: bool = False        # a parse, not a fold: re-running it would re-unescape its own output
     fallback: bool = False    # tried only in a round where nothing else changed
     confidence: float = 1.0
+    # What the pass may do to string literals (PlagLiteral.integrity): "fold"
+    # consumes whole literals, "value" keeps every literal's value, "off" is
+    # an in-place decoder or rewrites literals by design. "" takes the kind's default.
+    literals: str = ""
 
     def apply(self, text: str, ctx: Context) -> PassResult:  # pragma: no cover - interface
         raise NotImplementedError
@@ -118,7 +122,7 @@ class FunctionPass(Pass):
 
     def __init__(self, pass_id: str, fn, label: str, *, kind: str = Kind.FOLD, languages=(),
                  after=(), requires=(), replaces=(), fallback: bool = False, once: bool = False,
-                 confidence: float = 1.0):
+                 confidence: float = 1.0, literals: str = ""):
         self.id = pass_id
         self.fn = fn
         self.label = label
@@ -130,6 +134,7 @@ class FunctionPass(Pass):
         self.fallback = fallback
         self.once = once
         self.confidence = confidence
+        self.literals = literals
 
     def apply(self, text: str, ctx: Context) -> PassResult:
         new_text, changed, detail = self.fn(text)
