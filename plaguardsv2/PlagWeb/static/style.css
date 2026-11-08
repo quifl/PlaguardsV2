@@ -693,6 +693,7 @@ pre, code { max-width: 100%; }
 .status-completed { background: rgba(63,192,122,0.18); color: var(--low); }
 .status-failed { background: rgba(229,86,107,0.18); color: var(--high); }
 .status-cancelled { background: rgba(133,146,172,0.18); color: var(--info); }
+.status-skipped, .status-partial { background: rgba(224,168,60,0.18); color: var(--medium); }
 
 .settings-form { margin-top: 20px; max-width: 900px; }
 /* One shared column template so every row - and every Save button - lines

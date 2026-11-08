@@ -13,4 +13,5 @@ VOLUME ["/app/data"]
 ENV PLAGUARDSV2_DB=/app/data/plaguardsv2.db
 EXPOSE 8000
 
-CMD ["gunicorn", "-b", "0.0.0.0:8000", "-w", "2", "--timeout", "60", "wsgi:app"]
+# The worker timeout comes from gunicorn.conf.py (PLAGUARDSV2_WORKER_TIMEOUT, default 300 s).
+CMD ["gunicorn", "-b", "0.0.0.0:8000", "-w", "2", "wsgi:app"]

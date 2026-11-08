@@ -191,6 +191,19 @@ def save_failed_analysis(conn: sqlite3.Connection, filename: str, error: str,
     )
 
 
+def save_skipped_analysis(conn: sqlite3.Connection, filename: str, reason: str,
+                          source_kind: str = "file", batch_id: int | None = None,
+                          started_at: float | None = None) -> int:
+    """Persist a placeholder row for a file a batch never started, so History
+    lists it with its reason instead of silently dropping it."""
+    return save_analysis(
+        conn, filename, original_text="", deobfuscated_text="",
+        pass_log=[f"Skipped: {reason}"], truncated=False, findings=[],
+        source_kind=source_kind, batch_id=batch_id, status="skipped",
+        started_at=started_at, completed_at=started_at, duration_ms=0.0,
+    )
+
+
 def get_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM analyses WHERE id = ?", (analysis_id,)).fetchone()
     if row is None:

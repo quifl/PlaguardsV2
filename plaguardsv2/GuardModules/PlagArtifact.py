@@ -50,6 +50,10 @@ class Limits:
     max_artifacts: int = 2000
     routing_auto_apply: float = 0.80
     routing_review_floor: float = 0.50
+    # A cooperative wall-clock budget for one run, checked between passes and
+    # rounds: when it is spent no further layer is opened and the layers that
+    # exist are read no further. None: no limit.
+    max_run_seconds: float | None = None
 
 
 DEFAULT_LIMITS = Limits()

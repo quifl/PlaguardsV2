@@ -20,6 +20,7 @@ from functools import lru_cache
 
 from . import PlagLiteral, PlagScan
 from .PlagArtifact import Lang
+from .PlagDeobfus import _blank_literals
 
 _PAIRS = {")": "(", "]": "[", "}": "{"}
 _OPENERS = "([{"
@@ -32,11 +33,19 @@ class GateResult:
     reason: str = ""
 
 
+# The characters _ps_errors acts on; everything between them is skipped in one search.
+_PS_STOP_RE = re.compile(r"['\"#`<()\[\]{}]")
+
+
 def _ps_errors(text: str) -> int:
     stack: list[str] = []
     errors = 0
     i, n = 0, len(text)
     while i < n:
+        stop = _PS_STOP_RE.search(text, i)
+        if stop is None:
+            break
+        i = stop.start()
         c = text[i]
         if c in "'\"":
             end = PlagScan.literal_end(text, i)
@@ -191,9 +200,11 @@ _STRING_IN_ARITH_RE = re.compile(r"'\s*[*/%]\s*\d|\d\s*[*/%]\s*'")
 
 def typed_literal_gate(before: str, after: str, language: str = Lang.POWERSHELL) -> GateResult:
     """A fold must not put a string where the context needs a number."""
-    old, new = _skeleton(before, language), _skeleton(after, language)
+    new = _skeleton(after, language)
     for pattern in (_STRING_AS_INDEX_RE, _STRING_IN_ARITH_RE):
-        if len(pattern.findall(new)) > len(pattern.findall(old)):
+        if pattern.search(new) is None:
+            continue        # none after: there cannot be more than before
+        if len(pattern.findall(new)) > len(pattern.findall(_skeleton(before, language))):
             return GateResult("TypedLiteralGate", False, "string literal folded into a numeric context")
     return GateResult("TypedLiteralGate", True)
 
@@ -222,9 +233,15 @@ _MAGIC = {
 MIN_PRINTABLE_RATIO = 0.85
 
 
+_ASCII_PRINTABLE = {c: None for c in [*range(0x20, 0x7F), 9, 10, 13]}
+
+
 def printable_ratio(text: str) -> float:
     if not text:
         return 0.0
+    if text.isascii():
+        # Deleting what is printable leaves exactly the characters that are not.
+        return 1 - len(text.translate(_ASCII_PRINTABLE)) / len(text)
     good = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
     return good / len(text)
 
@@ -288,22 +305,16 @@ _JS_STRING_RE = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'")
 _VBS_STRING_RE = re.compile(r"\"(?:\"\"|[^\"\n])*\"")
 
 
+@lru_cache(maxsize=4)
 def _skeleton(text: str, language: str) -> str:
     """The text with every string literal's contents removed, quotes kept.
 
     Operators are counted in code, not in data: a decoded value that happens
     to contain "-join", or an escape like `0 inside a double-quoted string, is
-    not obfuscation.
+    not obfuscation. Memoised: a pass's output is the next gate's input.
     """
     if language in Lang.PS_LIKE:
-        from .PlagDeobfus import _find_string_spans
-        out, last = [], 0
-        for start, end in _find_string_spans(text):
-            out.append(text[last:start])
-            out.append(text[start] * 2)
-            last = end
-        out.append(text[last:])
-        return "".join(out)
+        return _blank_literals(text)
     if language == Lang.JAVASCRIPT:
         return _JS_STRING_RE.sub(lambda m: m.group(0)[0] * 2, text)
     if language == Lang.VBSCRIPT:

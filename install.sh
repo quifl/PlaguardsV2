@@ -36,7 +36,7 @@ else
 
     mkdir -p data
     echo "Starting PlaguardsV2 with gunicorn on http://localhost:8000 ..."
-    ./.venv/bin/gunicorn -b 0.0.0.0:8000 -w 2 --timeout 60 --daemon wsgi:app
+    ./.venv/bin/gunicorn -b 0.0.0.0:8000 -w 2 --daemon wsgi:app
     sleep 3
 fi
 

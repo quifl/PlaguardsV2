@@ -37,10 +37,12 @@ def cli():
 @click.option("--legacy-pipeline", is_flag=True, help="Same as --pipeline legacy: the single-text engine.")
 @click.option("--max-depth", type=click.IntRange(0, 64), default=None,
               help="Deepest layer the layered pipeline opens (default: 12).")
+@click.option("--time-budget", "time_budget", type=click.FloatRange(min=0, min_open=True), default=None,
+              help="Stop reading layers after this many seconds and report what was found (default: no limit).")
 @click.option("--emulation", is_flag=True, help="Opt-in emulation of extracted functions (not available yet).")
 @click.option("--explain", is_flag=True, help="Print the layer tree and the provenance JSON.")
 def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, db_path,
-            pipeline, legacy_pipeline, max_depth, emulation, explain):
+            pipeline, legacy_pipeline, max_depth, time_budget, emulation, explain):
     """Analyze PATH, or stdin when PATH is omitted or '-'. Provider keys come
     from the dashboard's Settings page, or from .env."""
     if emulation:
@@ -50,8 +52,8 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
             raise click.UsageError("--legacy-pipeline contradicts --pipeline " + pipeline)
         pipeline = "legacy"
     pipeline = pipeline or PlagEngine.DEFAULT_PIPELINE
-    if (max_depth is not None or explain) and pipeline != "layered":
-        raise click.UsageError("--max-depth and --explain need the layered pipeline")
+    if (max_depth is not None or explain or time_budget is not None) and pipeline != "layered":
+        raise click.UsageError("--max-depth, --time-budget and --explain need the layered pipeline")
 
     if path and path != "-":
         with open(path, "rb") as fh:
@@ -76,6 +78,7 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
         use_cache=not no_cache,
         pipeline=pipeline,
         max_depth=max_depth,
+        max_run_seconds=time_budget,
     )
 
     _print_summary(result)

@@ -222,6 +222,7 @@ class _Stage:
     changed: bool = False
     progressed: bool = False   # decoded, handed off or extracted something
     kinds: set = field(default_factory=set)
+    expired: bool = False      # the time budget ran out before every pass had run
 
 
 # What the scheduler's own tokens are made of: NUL (child and comment tokens)
@@ -263,8 +264,25 @@ class _Run:
         self.notes: list[dict] = []
         self.decoded_total = 0
         self.truncated = False
+        self.deadline: float | None = None
+        self.timed_out = False
 
     # bookkeeping
+
+    def _out_of_time(self, art: Artifact) -> None:
+        art.converged = False
+        self._log(art, "Time budget reached: output is only partially deobfuscated and may still "
+                       "contain encoded stages")
+
+    def _expired(self, art: Artifact) -> bool:
+        """Has the run's time budget been spent? Said once, where it was noticed."""
+        if self.deadline is None or time.monotonic() < self.deadline:
+            return False
+        if not self.timed_out:
+            self.timed_out = True
+            self._limit("time_budget", art, f"stopped after {self.limits.max_run_seconds:g} seconds: the layers "
+                                            f"not yet read are left as found, so the output is partial")
+        return True
 
     def _log(self, art: Artifact, entry: str) -> None:
         self.logs.setdefault(art.id, []).append(entry)
@@ -295,6 +313,8 @@ class _Run:
 
     def _run(self) -> LayeredResult:
         start = time.perf_counter()
+        if self.limits.max_run_seconds is not None and not self.legacy:
+            self.deadline = time.monotonic() + max(0.0, self.limits.max_run_seconds)
         text = self._cap_input(self.source)
         flags = set()
         if not self.legacy:
@@ -372,6 +392,14 @@ class _Run:
         if isinstance(art.content, bytes) or art.language == Lang.BINARY:
             art.final = art.final_raw = ""
             return
+        if self.legacy:
+            self._process_layer(art)
+            return
+        size = len(art.content)
+        with PlagEval.work_budget(size):
+            self._process_layer(art)
+
+    def _process_layer(self, art: Artifact) -> None:
         pre, post = (_pre_ps, _post_ps) if self.legacy else _PROCESSORS.get(art.language, _PS)
         main, fallback = self._plan(art)
         ctx = Context(artifact=art, limits=self.limits, state={})
@@ -383,12 +411,18 @@ class _Run:
         seen = {sha256(text)}
 
         for round_no in range(1, max_rounds + 1):
+            if self._expired(art):
+                self._out_of_time(art)
+                break
             art.rounds = round_no
             round_start = text
             marks = (len(self.logs.get(art.id, [])), len(self.transforms))
             stage, text = self._stage(main, text, art, ctx, round_no)
-            if not stage.changed:
+            if not stage.changed and not stage.expired:
                 stage, text = self._stage(fallback, text, art, ctx, round_no)
+            if stage.expired:
+                self._out_of_time(art)
+                break
             if not stage.changed:
                 break
             if (stage.kinds and stage.kinds <= _PURE_FOLD_KINDS and len(text) >= len(round_start)
@@ -429,6 +463,9 @@ class _Run:
         for p in passes:
             if p.once and round_no > 1:
                 continue
+            if self._expired(art):
+                stage.expired = True
+                break
             try:
                 result = p.apply(text, ctx)
             except Exception as exc:  # noqa: BLE001 - one pass failing must not lose the artifact
@@ -524,6 +561,8 @@ class _Run:
 
     def _admit(self, spec: ChildSpec, parent: Artifact, ctx: Context, round_no: int) -> int | None:
         base = {"artifact_id": parent.id, "round": round_no, "edge": spec.edge, "detail": spec.detail}
+        if self._expired(parent):
+            return None
         depth = parent.depth + 1
         if depth > self.limits.max_layer_depth:
             self._limit("max_layer_depth", parent, f"a stage at depth {depth} was not opened")

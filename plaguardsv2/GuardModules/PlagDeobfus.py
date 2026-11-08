@@ -17,6 +17,7 @@ import zlib
 from urllib.parse import unquote, unquote_plus
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from . import PlagCmd, PlagEncode, PlagFold, PlagJs, PlagLoader, PlagMagic, PlagScan, PlagVbs
 from .regex_utils import abbreviated_flag
@@ -504,9 +505,20 @@ def _escape_for_comment(value: str) -> str:
 
 _QUOTE_START_RE = re.compile(r"['\"]")
 
+# What PlagScan.literal_end reads one literal at a time, as one regex run in C:
+# a doubled quote is an escaped quote, a backtick escapes the next character
+# inside "...", and a literal that is never closed runs to the end. Possessive,
+# so an unterminated literal is not retried as a shorter one.
+_SPAN_RE = re.compile(r"'[^']*+(?:''[^']*+)*+(?:'|\Z)|\"(?:[^\"`]++|`[\s\S]|\"\"|`\Z)*+(?:\"|\Z)")
 
-def _find_string_spans(text: str):
-    """(start, end) of every string literal, sorted and disjoint."""
+# Texts up to this long keep their spans for the next pass that asks: every
+# pass and gate of a round reads the same text. Bounded, so a huge input is
+# lexed each time instead of held in memory.
+_SPAN_CACHE_CHARS = 6_000_000
+
+
+def _find_string_spans_reference(text: str) -> list:
+    """The literal-by-literal reading `_find_string_spans` must agree with."""
     spans = []
     i = 0
     while True:
@@ -517,6 +529,28 @@ def _find_string_spans(text: str):
         j = PlagScan.literal_end(text, i)
         spans.append((i, j))
         i = j
+
+
+# The same literals, replaced by their two quote characters, with no Python in the loop.
+_EMPTY_LITERAL_RE = re.compile(
+    r"(')[^']*+(?:''[^']*+)*+(?:'|\Z)|(\")(?:[^\"`]++|`[\s\S]|\"\"|`\Z)*+(?:\"|\Z)")
+
+
+def _blank_literals(text: str) -> str:
+    return _EMPTY_LITERAL_RE.sub(r"\1\2\1\2", text)
+
+
+@lru_cache(maxsize=3)
+def _cached_spans(text: str) -> tuple:
+    return tuple(m.span() for m in _SPAN_RE.finditer(text))
+
+
+def _find_string_spans(text: str) -> tuple:
+    """(start, end) of every string literal, sorted and disjoint, as a tuple
+    (it is shared between callers, so it cannot be changed)."""
+    if len(text) <= _SPAN_CACHE_CHARS:
+        return _cached_spans(text)
+    return tuple(m.span() for m in _SPAN_RE.finditer(text))
 
 
 def _inside_any_span(m: re.Match, spans) -> bool:

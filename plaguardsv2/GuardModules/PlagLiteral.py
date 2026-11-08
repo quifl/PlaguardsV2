@@ -15,8 +15,9 @@ import bisect
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import accumulate
 
-from . import PlagDeobfus, PlagJsLayer, PlagScan, PlagVbsLayer
+from . import PlagDeobfus, PlagJsLayer, PlagVbsLayer
 from .PlagArtifact import Lang
 
 JS, VBS, PS = "js", "vbs", "ps"
@@ -45,27 +46,82 @@ class Scan:
         return lit[2] == "here" or (end - start >= 2 and text[end - 1] == text[start])
 
 
-_PS_START_RE = re.compile(r"@['\"][ \t]*\r?\n|['\"]")
-_PS_HERE_RE = re.compile(r"@(?P<q>['\"])[ \t]*\r?\n.*?\r?\n(?P=q)@", re.DOTALL)
+# A here-string header, or an ordinary literal read the way PlagScan.literal_end
+# reads one (see PlagDeobfus._SPAN_RE).
+_PS_TOKEN_RE = re.compile(
+    r"(?P<head>@(?P<q>['\"])[ \t]*\r?\n)"
+    r"|'[^']*+(?:''[^']*+)*+(?:'|\Z)"
+    r"|\"(?:[^\"`]++|`[\s\S]|\"\"|`\Z)*+(?:\"|\Z)")
+_HERE_HEADER_RE = re.compile(r"@(?P<q>['\"])[ \t]*\r?\n")
+
+
+@lru_cache(maxsize=2)
+def _last_terminators(text: str) -> tuple[int, int]:
+    """Where the last newline-then-`'@` and newline-then-`"@` are, so a header
+    after them is known to open nothing without searching to the end."""
+    return text.rfind("\n'@"), text.rfind('\n"@')
+
+
+def here_end(text: str, body_start: int, quote: str) -> int | None:
+    """Just past the `'@` that closes the here-string whose header ended at
+    `body_start`; None if nothing closes it. A header that opens nothing used
+    to be searched against the whole rest of the text, so a run of them was
+    quadratic."""
+    if _last_terminators(text)[0 if quote == "'" else 1] < body_start:
+        return None
+    found = text.find("\n" + quote + "@", body_start)
+    return None if found == -1 else found + 3
+
+
+def here_strings(text: str) -> list[tuple[int, int]]:
+    """(start, end) of every here-string, found by header, left to right."""
+    out, pos = [], 0
+    while True:
+        m = _HERE_HEADER_RE.search(text, pos)
+        if m is None:
+            return out
+        end = here_end(text, m.end(), m.group("q"))
+        if end is None:
+            pos = m.start() + 1
+            continue
+        out.append((m.start(), end))
+        pos = end
+
+
+def match_here(text: str, start: int) -> tuple[str, str, int] | None:
+    """(quote, body, end) of the here-string that starts at `start`."""
+    m = _HERE_HEADER_RE.match(text, start)
+    if m is None:
+        return None
+    end = here_end(text, m.end(), m.group("q"))
+    if end is None:
+        return None
+    stop = end - 3
+    if stop - 1 >= m.end() and text[stop - 1] == "\r":
+        stop -= 1
+    return m.group("q"), text[m.end():stop], end
 
 
 def _ps_literals(text: str) -> list:
-    out, i = [], 0
+    if "@'" not in text and '@"' not in text:
+        # No here-string can start: the literals are the ones every PowerShell
+        # pass already asked PlagDeobfus for, and it keeps them.
+        return [(start, end, "str") for start, end in PlagDeobfus._find_string_spans(text)]
+    out, pos = [], 0
     while True:
-        m = _PS_START_RE.search(text, i)
+        m = _PS_TOKEN_RE.search(text, pos)
         if m is None:
             return out
-        j = m.start()
-        if text[j] == "@":
-            here = _PS_HERE_RE.match(text, j)
-            if here is not None:
-                out.append((j, here.end(), "here"))
-                i = here.end()
+        if m.group("head"):
+            end = here_end(text, m.end(), m.group("q"))
+            if end is None:
+                pos = m.start() + 1         # not a here-string: its quote starts an ordinary literal
                 continue
-            j += 1
-        end = PlagScan.literal_end(text, j)
-        out.append((j, end, "str"))
-        i = end
+            out.append((m.start(), end, "here"))
+            pos = end
+            continue
+        out.append((m.start(), m.end(), "str"))
+        pos = m.end()
 
 
 @lru_cache(maxsize=4)
@@ -135,6 +191,9 @@ def value_of(text: str, lit: tuple, fam: str):
     if kind == "here":
         return raw
     quote = raw[0]
+    if quote == "'" and len(raw) >= 2 and raw[-1] == "'":
+        body = raw[1:-1]
+        return body.replace("''", "'") if "''" in body else body
     if len(raw) < 2 or raw[-1] != quote:
         raw += quote
     if quote == '"' and "$" in raw:
@@ -146,6 +205,8 @@ def value_of(text: str, lit: tuple, fam: str):
 
 _WORD_RE = re.compile(r"(?<![\w$])[A-Za-z_]\w*")
 _POLICIES = {"fold", "concat", "value", "unquote"}
+_MAX_REGIONS = 96
+_REGION_GROUP = 48
 
 
 def _common_prefix(a: str, b: str) -> int:
@@ -179,19 +240,19 @@ def _hunks(before: str, after: str) -> list:
         return []
     if before.count("\n") == after.count("\n"):
         lines_b, lines_a = before.split("\n"), after.split("\n")
-        out, bo, ao, i, n = [], 0, 0, 0, len(lines_b)
-        while i < n:
-            if lines_b[i] == lines_a[i]:
-                bo += len(lines_b[i]) + 1
-                ao += len(lines_a[i]) + 1
-                i += 1
-                continue
-            bs, as_ = bo, ao
-            while i < n and lines_b[i] != lines_a[i]:
-                bo += len(lines_b[i]) + 1
-                ao += len(lines_a[i]) + 1
-                i += 1
-            out.append((bs, min(bo - 1, len(before)), as_, min(ao - 1, len(after))))
+        changed = [i for i, (x, y) in enumerate(zip(lines_b, lines_a)) if x != y]
+        # Where each line starts in both texts; only the changed ones are looked up.
+        starts_b = list(accumulate((len(line) + 1 for line in lines_b), initial=0))
+        starts_a = list(accumulate((len(line) + 1 for line in lines_a), initial=0))
+        out, k = [], 0
+        while k < len(changed):
+            first = last = changed[k]
+            k += 1
+            while k < len(changed) and changed[k] == last + 1:
+                last = changed[k]
+                k += 1
+            out.append((starts_b[first], min(starts_b[last + 1] - 1, len(before)),
+                        starts_a[first], min(starts_a[last + 1] - 1, len(after))))
         return out
     prefix = _common_prefix(before, after)
     suffix = _common_suffix(before, after, min(len(before), len(after)) - prefix)
@@ -209,9 +270,17 @@ def _widen(found: Scan, lo: int, hi: int) -> tuple[int, int]:
     return lo, hi
 
 
+def _straddles(found: Scan, pos: int) -> bool:
+    k = bisect.bisect_right(found.starts, pos) - 1
+    return k >= 0 and found.literals[k][0] < pos < found.literals[k][1]
+
+
 def _expand(hunk: tuple, found_before: Scan, found_after: Scan) -> tuple:
     """A hunk grown, equally on both sides, until neither text cuts a literal."""
     bs, be, as_, ae = hunk
+    if not (_straddles(found_before, bs) or _straddles(found_before, be)
+            or _straddles(found_after, as_) or _straddles(found_after, ae)):
+        return hunk                     # the usual case: a whole line, between literals
     left = right = 0
     while True:
         lo_b, hi_b = _widen(found_before, bs - left, be + right)
@@ -262,6 +331,8 @@ def _judge(policy: str, values_b: list, values_a: list, code_b: str, code_a: str
         return None
     if policy == "value":
         return "a string literal changed its value in a rewrite that must keep it"
+    if policy != "unquote" and code_b == code_a:
+        return "a string literal changed its value and no operator or call was consumed"
     words_new = set(_WORD_RE.findall(code_a)) - set(_WORD_RE.findall(code_b))
     if policy == "unquote":
         held = {w for v in values_b if v for w in _WORD_RE.findall(v)}
@@ -270,8 +341,6 @@ def _judge(policy: str, values_b: list, values_a: list, code_b: str, code_a: str
         if words_new - held:
             return "code appeared that no consumed string literal held"
         return None
-    if code_b == code_a:
-        return "a string literal changed its value and no operator or call was consumed"
     if words_new:
         return "code appeared where a string literal was cut"
     if len(values_a) > len(values_b) and len(code_a) >= len(code_b):
@@ -301,7 +370,13 @@ def integrity(before: str, after: str, fam: str, policy: str = "fold") -> str | 
     found_b, found_a = scan(before, fam), scan(after, fam)
     if not found_b.literals and not found_a.literals:
         return None
-    for bs, be, as_, ae in _merge([_expand(h, found_b, found_a) for h in _hunks(before, after)]):
+    regions = _merge([_expand(h, found_b, found_a) for h in _hunks(before, after)])
+    if len(regions) > _MAX_REGIONS:
+        # Thousands of far-apart edits (a big machine-made script): judged a
+        # few dozen at a time, so the cost follows the literals, not the edits.
+        regions = [(group[0][0], group[-1][1], group[0][2], group[-1][3])
+                   for group in (regions[i:i + _REGION_GROUP] for i in range(0, len(regions), _REGION_GROUP))]
+    for bs, be, as_, ae in regions:
         lits_b, lits_a = _inside(found_b, bs, be), _inside(found_a, as_, ae)
         if not lits_b and not lits_a:
             continue

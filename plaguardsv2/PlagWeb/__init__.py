@@ -156,6 +156,8 @@ def create_app(db_path: str | None = None) -> Flask:
 
             outcome = PlagEngine.run_batch_analysis(
                 batch, batch_label, conn, skip_intel=skip_intel,
+                max_run_seconds=PlagConfig.web_max_run_seconds(),
+                request_budget_s=PlagConfig.web_request_budget_seconds(),
             )
             created = outcome["created_ids"]
 
@@ -182,6 +184,9 @@ def create_app(db_path: str | None = None) -> Flask:
                         f"limit in Settings to keep more.")
             fail_note = f" {outcome['failed_count']} failed." if outcome["failed_count"] else ""
             flash(f"Analyzed {_plural(len(created), 'file')}.{fail_note}{note}", "success")
+            if outcome.get("partial"):
+                flash(f"The upload ran out of its time budget: {_plural(len(outcome['skipped']), 'file')} "
+                      f"not started, listed as skipped in History. Upload them again in a smaller batch.", "error")
             return redirect(url_for("history", selected=",".join(str(i) for i in created)))
 
         text = request.form.get("script_text", "")
@@ -191,7 +196,7 @@ def create_app(db_path: str | None = None) -> Flask:
 
         result = PlagEngine.run_analysis(
             text, filename="pasted-script", skip_intel=skip_intel, conn=conn,
-            source_kind="pasted",
+            source_kind="pasted", max_run_seconds=PlagConfig.web_max_run_seconds(),
         )
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
@@ -213,6 +218,7 @@ def create_app(db_path: str | None = None) -> Flask:
             skip_intel=request.args.get("intel", "1") == "0",
             conn=conn,
             source_kind="file",
+            max_run_seconds=PlagConfig.web_max_run_seconds(),
         )
         flash("Loaded the bundled example analysis.", "success")
         return redirect(url_for("view_analysis", analysis_id=result["id"]))

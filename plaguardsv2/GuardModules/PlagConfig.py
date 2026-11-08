@@ -200,3 +200,41 @@ def format_utc_offset(offset: float) -> str:
     hours = int(magnitude)
     minutes = int(round((magnitude - hours) * 60))
     return f"UTC{sign}{hours}:{minutes:02d}"
+
+
+# Time limits of the web app. The deobfuscation of one file gets a cooperative
+# budget (PlagArtifact.Limits.max_run_seconds), one request - a batch upload -
+# gets another, and gunicorn kills a worker silent for longer than the worker
+# timeout, so each is shorter than the next: 120 < 240 < 300 seconds. A value
+# of 0 (or less) in the environment means no limit; gunicorn.conf.py reads the
+# worker timeout from the same variables.
+WEB_MAX_RUN_SECONDS = 120.0
+WEB_REQUEST_BUDGET_SECONDS = 240.0
+WEB_WORKER_TIMEOUT_SECONDS = 300
+
+
+def _env_seconds(name: str, default: float) -> float | None:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else None
+
+
+def web_max_run_seconds() -> float | None:
+    """The deobfuscation budget for one file in the web app (PLAGUARDSV2_MAX_RUN_SECONDS)."""
+    return _env_seconds("PLAGUARDSV2_MAX_RUN_SECONDS", WEB_MAX_RUN_SECONDS)
+
+
+def web_request_budget_seconds() -> float | None:
+    """The time one upload request may spend starting files (PLAGUARDSV2_REQUEST_BUDGET_SECONDS)."""
+    return _env_seconds("PLAGUARDSV2_REQUEST_BUDGET_SECONDS", WEB_REQUEST_BUDGET_SECONDS)
+
+
+def worker_timeout_seconds() -> int:
+    """How long gunicorn lets a worker stay silent (PLAGUARDSV2_WORKER_TIMEOUT); 0 turns the kill off."""
+    value = _env_seconds("PLAGUARDSV2_WORKER_TIMEOUT", float(WEB_WORKER_TIMEOUT_SECONDS))
+    return 0 if value is None else int(value)

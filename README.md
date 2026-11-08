@@ -116,7 +116,10 @@ never set or a stock Windows value like `%COMSPEC%`, is marked as assumed.
 Each run has safety limits: 50 MB of input, 200 MB of decoded data, layers up
 to 12 deep, and compressed data that would grow more than 100 times its size
 is not unpacked. When a run hits a limit, the run notes say which one and
-where.
+where. A run can also be given a time budget (`--time-budget` on the command
+line; the dashboard sets one, see [Time limits](#time-limits)): when it is
+spent no further layer is opened and the result so far is returned, marked
+partial.
 
 ## What it can read
 
@@ -208,6 +211,7 @@ python plaguardsv2-cli.py analyze <path|->     # a file, or '-' (or nothing) for
     --db-path FILE                             # use a different database file
     --explain                                  # print the layer tree and its provenance JSON
     --max-depth N                              # deepest layer to open (default 12)
+    --time-budget SECONDS                      # stop reading layers after this long (default: no limit)
     --legacy-pipeline                          # use the previous single-text engine
 
 python plaguardsv2-cli.py list                 # show past analyses
@@ -251,6 +255,23 @@ with a `.mmdb` file, a folder, or MaxMind's `.tar.gz` download (it is unpacked
 for you). That section also explains how to get the databases free from
 [MaxMind](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
 Without them, ipinfo.io is used if you set `IPINFO_TOKEN`.
+
+### Time limits
+
+The command line has none unless you pass `--time-budget`. The dashboard keeps
+a large upload from tying up a worker:
+
+| Setting (env var or `.env`) | Default | What it does |
+|---|---|---|
+| `PLAGUARDSV2_MAX_RUN_SECONDS` | 120 | Time one file's deobfuscation may take. When it is spent no further layer is opened and the result is marked partial. |
+| `PLAGUARDSV2_REQUEST_BUDGET_SECONDS` | 240 | Time one upload may spend starting files. A file that cannot start in time is stored as *skipped* with the reason, and the batch is marked *partial*; upload those again in a smaller batch. |
+| `PLAGUARDSV2_WORKER_TIMEOUT` | 300 | How long gunicorn lets a worker stay silent before killing it. Keep it above the request budget. |
+
+`0` turns a budget off. gunicorn reads its timeout from `gunicorn.conf.py`,
+which takes it from the variable above. Gunicorn applies, in this order, that
+file, then `GUNICORN_CMD_ARGS`, then the command line, so a `--timeout` on the
+command line beats the variable; the Docker image and `install.sh` do not pass
+one. (Windows installs use waitress, which has no worker timeout.)
 
 ### Offline CyberChef
 
@@ -342,6 +363,7 @@ plaguardsv2/
   PlagWeb/             the Flask dashboard
   PlagCLI.py           the command line
 plaguardsv2-cli.py     command-line entry point
+gunicorn.conf.py       gunicorn settings (the worker timeout)
 samples/               a harmless example script
 tools/
   fetch_cyberchef.py   installs the optional offline CyberChef

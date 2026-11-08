@@ -33,6 +33,26 @@ def extended():
 def is_extended() -> bool:
     return _EXTENDED.get()
 
+
+# How much expression text the layered pipeline lets the evaluator read while it
+# reads one layer, beyond what the layer's own size justifies: a thousand nested
+# groups that cannot be folded would otherwise each be read whole, which is
+# quadratic. Counted in characters handed to evaluate(); None outside a layered
+# run, so the legacy pipeline reads whatever it is given, as it always did.
+WORK_BASE = 1_000_000
+WORK_PER_CHAR = 3
+_WORK = contextvars.ContextVar("plaguards_eval_work", default=None)
+
+
+@contextlib.contextmanager
+def work_budget(size: int):
+    """Scope a budget for a layer of `size` characters."""
+    token = _WORK.set([WORK_BASE + WORK_PER_CHAR * size])
+    try:
+        yield
+    finally:
+        _WORK.reset(token)
+
 MAX_DEPTH = 40
 MAX_STRING_LEN = 200_000
 
@@ -1183,6 +1203,11 @@ def _decode_bytes(value, codec: str):
 def evaluate(expression: str, variables: dict):
     """Evaluate a single PowerShell expression against known variable
     values. Returns a str/int/list, or UNKNOWN."""
+    work = _WORK.get()
+    if work is not None:
+        work[0] -= len(expression)
+        if work[0] < 0:
+            return UNKNOWN          # the layer's budget is spent: nothing more is folded
     tokens = tokenize(expression)
     if tokens is None:
         return UNKNOWN

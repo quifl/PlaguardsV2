@@ -30,12 +30,13 @@ class Extracted:
 
 
 def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None,
-                filename: str | None = None):
+                filename: str | None = None, max_run_seconds: float | None = None):
     """(DeobfuscationResult, LayeredResult or None) for the chosen pipeline.
 
     "legacy" is exactly PlagDeobfus.run; "layered" builds the artifact tree,
     and its DeobfuscationResult is the tree rendered as one text. The file
-    name only gives the layered root a weak language prior.
+    name only gives the layered root a weak language prior. `max_run_seconds`
+    is the layered run's cooperative time budget (None: no limit).
     """
     pipeline = pipeline or DEFAULT_PIPELINE
     if pipeline not in PIPELINES:
@@ -45,6 +46,8 @@ def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = 
     limits = DEFAULT_LIMITS
     if max_depth is not None:
         limits = dataclasses.replace(limits, max_layer_depth=max_depth)
+    if max_run_seconds is not None:
+        limits = dataclasses.replace(limits, max_run_seconds=max_run_seconds)
     layered = PlagLayered.run(text, mode="layered", limits=limits, prior=PlagRouter.prior_for(filename))
     return layered.view, layered
 
@@ -202,6 +205,7 @@ def run_analysis(
     prune: bool = True,
     pipeline: str | None = None,
     max_depth: int | None = None,
+    max_run_seconds: float | None = None,
 ) -> dict:
     # perf_counter times the run (monotonic, immune to clock changes); time.time()
     # stamps when, as PlagStore does. Both are call-local, so safe under concurrency.
@@ -209,7 +213,7 @@ def run_analysis(
     started_at = time.time()
     pipeline = pipeline or DEFAULT_PIPELINE
 
-    deob, layered = deobfuscate(text, pipeline, max_depth, filename)
+    deob, layered = deobfuscate(text, pipeline, max_depth, filename, max_run_seconds)
 
     # Statically resolve variable values so IOCs assembled at runtime
     # (concatenation, base64, -join/-split/-replace) become visible.
@@ -318,9 +322,18 @@ def run_batch_analysis(
     conn: sqlite3.Connection,
     skip_intel: bool = False,
     use_cache: bool = True,
+    max_run_seconds: float | None = None,
+    request_budget_s: float | None = None,
 ) -> dict:
     """Analyze several files as one batch, tracking batch- and file-level
-    timing throughout. Returns {"batch_id", "created_ids", "failed_count"}.
+    timing throughout. Returns {"batch_id", "created_ids", "failed_count",
+    "skipped", "partial"}.
+
+    `max_run_seconds` is each file's cooperative deobfuscation budget and
+    `request_budget_s` the time the whole call may spend starting files: a
+    file is given the smaller of its own budget and what is left of the
+    request's, and a file that cannot be started in time is stored as skipped,
+    with the reason, and the batch is marked partial. Nothing is lost.
 
     A submission that resolves to exactly one file is not actually a batch -
     it is analyzed the ordinary way and `batch_id` comes back None, so a
@@ -339,26 +352,38 @@ def run_batch_analysis(
     if len(batch) <= 1:
         created = [
             run_analysis(text, filename=name, skip_intel=skip_intel, conn=conn,
-                        use_cache=use_cache, source_kind="file")["id"]
+                        use_cache=use_cache, source_kind="file",
+                        max_run_seconds=_file_budget(max_run_seconds, request_budget_s, 0.0))["id"]
             for name, text in batch
         ]
-        return {"batch_id": None, "created_ids": created, "failed_count": 0}
+        return {"batch_id": None, "created_ids": created, "failed_count": 0, "skipped": [], "partial": False}
 
     perf_start = time.perf_counter()
     batch_id = PlagStore.create_batch(conn, batch_label, time.time())
 
     created_ids: list[int] = []
+    skipped: list[str] = []
     failed_count = 0
     cancelled = False
     try:
         for name, text in batch:
             file_perf_start = time.perf_counter()
             file_started_at = time.time()
+            elapsed = file_perf_start - perf_start
+            if request_budget_s is not None and elapsed >= request_budget_s:
+                PlagStore.save_skipped_analysis(
+                    conn, filename=name, source_kind="file", batch_id=batch_id, started_at=file_started_at,
+                    reason=f"not started: the upload's {request_budget_s:g}-second time budget was spent "
+                           f"after {len(created_ids) + failed_count} file(s). Upload it again, alone or in a "
+                           f"smaller batch.")
+                skipped.append(name)
+                continue
             try:
                 result = run_analysis(
                     text, filename=name, skip_intel=skip_intel, conn=conn,
                     use_cache=use_cache, source_kind="file",
                     batch_id=batch_id, prune=False,
+                    max_run_seconds=_file_budget(max_run_seconds, request_budget_s, elapsed),
                 )
                 created_ids.append(result["id"])
             except Exception as exc:  # noqa: BLE001 - isolates one bad file
@@ -378,8 +403,17 @@ def run_batch_analysis(
             duration_ms=(time.perf_counter() - perf_start) * 1000,
             total_files=len(batch), successful_files=len(created_ids),
             failed_files=failed_count,
-            status="cancelled" if cancelled else "completed",
+            status="cancelled" if cancelled else "partial" if skipped else "completed",
         )
 
     PlagStore.prune_old_history(conn, PlagConfig.get_history_limit(conn))
-    return {"batch_id": batch_id, "created_ids": created_ids, "failed_count": failed_count}
+    return {"batch_id": batch_id, "created_ids": created_ids, "failed_count": failed_count,
+            "skipped": skipped, "partial": bool(skipped)}
+
+
+def _file_budget(per_file: float | None, request: float | None, elapsed: float) -> float | None:
+    """A file's deobfuscation budget: its own, or what is left of the request's if that is less."""
+    if request is None:
+        return per_file
+    left = max(0.0, request - elapsed)
+    return left if per_file is None else min(per_file, left)

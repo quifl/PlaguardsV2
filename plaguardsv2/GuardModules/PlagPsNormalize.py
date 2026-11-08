@@ -14,7 +14,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from . import PlagDeobfus, PlagScan
+from . import PlagDeobfus, PlagLiteral, PlagScan
 from .PlagArtifact import Lang
 from .PlagPassApi import Kind, Pass, PassResult, Record
 
@@ -76,6 +76,10 @@ _CALL_LITERAL_RE = re.compile(
 )
 
 
+# Cheap test for the only text _CALL_LITERAL_RE can match: a call operator, then a quote.
+_CALL_OPERATOR_HINT_RE = re.compile(r"[&.][ \t]*\(?[ \t]*['\"]")
+
+
 class CallOperatorLiteral(Pass):
     id = "ps.call_literal"
     kind = Kind.NORMALIZE
@@ -84,6 +88,8 @@ class CallOperatorLiteral(Pass):
     label = "unquoted command name(s) invoked through & or ."
 
     def apply(self, text, ctx):
+        if _CALL_OPERATOR_HINT_RE.search(text) is None:
+            return PassResult()
         skeleton = _skeleton(text)
         hits = 0
 
@@ -132,22 +138,32 @@ _HERE_STRING_RE = re.compile(r"@(?P<q>['\"])[ \t]*\r?\n.*?\r?\n(?P=q)@", re.DOTA
 _SKELETON_STOP_RE = re.compile(r"['\"#]|<#")
 
 
+_NOT_NEWLINE_RE = re.compile(r"[^\n]")
+
+
+def _blanked(text: str, spans: list) -> str:
+    """`text` with every non-newline character in the (start, end) spans a space."""
+    pieces, last = [], 0
+    for start, end in sorted(spans):
+        start = max(start, last)
+        if end <= start:
+            continue
+        pieces.append(text[last:start])
+        pieces.append(_NOT_NEWLINE_RE.sub(" ", text[start:end]))
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
+@lru_cache(maxsize=3)
 def _skeleton(text: str) -> str:
     """String contents and comments blanked to spaces (quotes and newlines
     kept), offsets unchanged. Here-strings first: the ordinary literal scanner
     does not know them. Comments matter even though the scheduler masks them:
     a pass can add one mid-run (a recipe note), and a name in it is not a
-    command."""
-    out = list(text)
-
-    def blank(start: int, end: int) -> None:
-        for i in range(start, end):
-            if out[i] != "\n":
-                out[i] = " "
-
-    for m in _HERE_STRING_RE.finditer(text):
-        blank(m.start() + 2, m.end() - 2)
-    view = "".join(out)
+    command. Memoised: the alias and call-operator passes read the same text."""
+    spans = [(start + 2, end - 2) for start, end in PlagLiteral.here_strings(text)]
+    view = _blanked(text, spans) if spans else text
     i, n = 0, len(view)
     while i < n:
         m = _SKELETON_STOP_RE.search(view, i)
@@ -156,19 +172,19 @@ def _skeleton(text: str) -> str:
         j = m.start()
         if view[j] in "'\"":
             end = PlagScan.literal_end(view, j)
-            blank(j + 1, max(j + 1, end - 1))
+            spans.append((j + 1, max(j + 1, end - 1)))
         elif view.startswith("<#", j):
             close = view.find("#>", j + 2)
             end = n if close == -1 else close + 2
-            blank(j, end)
+            spans.append((j, end))
         elif j == 0 or view[j - 1] in " \t\n;({|":
             eol = view.find("\n", j)
             end = n if eol == -1 else eol
-            blank(j, end)
+            spans.append((j, end))
         else:
             end = j + 1             # `#` inside a word is part of it
         i = end
-    return "".join(out)
+    return _blanked(text, spans)
 
 
 _SWITCH_RE = re.compile(r"(?<![\w$-])switch\b", re.IGNORECASE)
@@ -248,6 +264,8 @@ class AliasNormalize(Pass):
         for m in _COMMAND_RE.finditer(skeleton):
             raw = m.group("name")
             name = raw.lower()
+            if name not in builtins and name not in dynamic:
+                continue            # no alias of that name: nothing below could rewrite it
             if name in shadowed:
                 continue
             lead_end = m.start("name")

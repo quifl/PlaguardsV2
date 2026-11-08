@@ -78,12 +78,38 @@ def _in_spans(index: int, spans: list[tuple[int, int]]) -> bool:
     return k >= 0 and spans[k][0] <= index < spans[k][1]
 
 
-def _match_paren(text: str, open_at: int) -> int | None:
+# A string literal (skipped whole), or a parenthesis outside one.
+_PAREN_TOKEN_RE = re.compile(
+    r"'[^']*+(?:''[^']*+)*+(?:'|\Z)|\"(?:[^\"`]++|`[\s\S]|\"\"|`\Z)*+(?:\"|\Z)|(?P<open>\()|(?P<close>\))")
+
+# The most text one fold pass may read looking for the ends of groups; a run of
+# unmatched parentheses would otherwise be read to the end from each of them.
+MAX_SCAN_BUDGET = 16_000_000
+
+
+def _code_parens(text: str) -> tuple[list[int], dict[int, int]]:
+    """Every `(` outside a string literal, and where its group ends (just past
+    the `)`), found in one pass. A `(` with no closing one is not a key."""
+    starts: list[int] = []
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for m in _PAREN_TOKEN_RE.finditer(text):
+        kind = m.lastgroup
+        if kind == "open":
+            starts.append(m.start())
+            stack.append(m.start())
+        elif kind == "close" and stack:
+            pairs[stack.pop()] = m.end()
+    return starts, pairs
+
+
+def _match_paren(text: str, open_at: int, limit: int | None = None) -> int | None:
     """Index just past the ')' closing the '(' at `open_at`, ignoring
-    parentheses that appear inside string literals."""
+    parentheses that appear inside string literals. With `limit`, no further
+    than that many characters past `open_at` are read (None if it does not close by then)."""
     depth = 0
     i = open_at
-    n = len(text)
+    n = len(text) if limit is None else min(len(text), open_at + limit + 1)
     while i < n:
         ch = text[i]
         if ch in "'\"":
@@ -108,6 +134,29 @@ def _match_paren(text: str, open_at: int) -> int | None:
     return None
 
 
+def _tail_head(tail: list, need: int) -> str:
+    """The first `need` characters of the rewritten rest of the text, which
+    `fold_expressions` keeps as a stack of pieces (leftmost last)."""
+    out, got = [], 0
+    for piece in reversed(tail):
+        out.append(piece[:need - got])
+        got += len(out[-1])
+        if got >= need:
+            break
+    return "".join(out)
+
+
+def _tail_drop(tail: list, count: int) -> None:
+    while count > 0 and tail:
+        piece = tail[-1]
+        if len(piece) <= count:
+            count -= len(piece)
+            tail.pop()
+        else:
+            tail[-1] = piece[count:]
+            count = 0
+
+
 def fold_expressions(text: str, variables: dict | None = None):
     """Replace parenthesised groups that reduce to a string with that string.
 
@@ -115,39 +164,69 @@ def fold_expressions(text: str, variables: dict | None = None):
     anything before it can shift. `variables` lets a caller supply what each
     name held at this point in the script; with none, only wholly literal
     groups fold.
+
+    The rewritten rest of the text is kept in pieces rather than rebuilt after
+    every fold, which made a long script quadratic: a group is read from the
+    current text through a window that grows only as far as the group needs.
     """
     variables = variables or {}
-    spans = _string_spans(text)
-    starts = [
-        i for i, ch in enumerate(text)
-        if ch == "(" and not _in_spans(i, spans)
-    ]
+    starts, pairs = _code_parens(text)
 
     folded = 0
+    scanned = 0
+    boundary = len(text)        # text[:boundary] is still the input; the rest is `tail`
+    tail: list[str] = []
     for start in reversed(starts):
-        end = _match_paren(text, start)
-        if end is None or end - start > MAX_GROUP_LEN:
-            continue
+        end_input = pairs.get(start)
+        if end_input is None:
+            continue            # never closed: no fold can close it
+        if end_input <= boundary:
+            # Nothing inside it has been folded, so the group is what the input says.
+            if end_input - start > MAX_GROUP_LEN:
+                continue
+            end_rel = end_input - start
+            window = text[start:end_input]
+        else:
+            window_len, end_rel = 256, None
+            while True:
+                window = text[start:min(boundary, start + window_len)]
+                if len(window) < window_len and tail:
+                    window += _tail_head(tail, window_len - len(window))
+                end_rel = _match_paren(window, 0)
+                scanned += len(window)
+                if end_rel is not None or len(window) < window_len or window_len > MAX_GROUP_LEN:
+                    break
+                window_len = min(window_len * 8, MAX_GROUP_LEN + 2)
+            if end_rel is None or end_rel > MAX_GROUP_LEN:
+                continue
+            if scanned > MAX_SCAN_BUDGET:
+                break
         # A group glued to a name, cast or dot is an argument list; folding it would
         # leave `GetString'abc'`. `Write-Host (expr)` has a space, so it still folds.
         prev = text[start - 1] if start else ""
         if prev.isalnum() or prev in "]._":
             continue
         # `@(...)` is an array literal - hand the evaluator the `@` too.
-        at = start - 1 if start and text[start - 1] == "@" else start
-        inner = text[at:end]
+        at = start - 1 if start and prev == "@" else start
+        inner = ("@" if at < start else "") + window[:end_rel]
         value = PlagEval.evaluate(inner, variables)
         if not isinstance(value, str) or not value:
             continue
         literal = _as_literal(value)
         if literal == inner:
             continue
-        text = text[:at] + literal + text[end:]
+        end = start + end_rel
+        if end > boundary:
+            _tail_drop(tail, end - boundary)
+        else:
+            tail.append(text[end:boundary])
+        tail.append(literal)
+        boundary = at
         folded += 1
 
     if not folded:
         return text, False, ""
-    return text, True, f"{folded} expression(s)"
+    return text[:boundary] + "".join(reversed(tail)), True, f"{folded} expression(s)"
 
 
 _SUBEXPR_RE = re.compile(r"\$\(")
@@ -161,12 +240,18 @@ def fold_subexpressions(text: str):
     """
     folded = 0
     i = 0
+    pieces: list[str] = []      # the finished text before `i`; the input is unchanged from `i` on
+    done = 0
+    scanned = 0
     while True:
         match = _SUBEXPR_RE.search(text, i)
         if match is None:
             break
         open_at = match.end() - 1
-        end = _match_paren(text, open_at)
+        end = _match_paren(text, open_at, MAX_GROUP_LEN)
+        scanned += (end if end is not None else min(len(text), open_at + MAX_GROUP_LEN + 1)) - open_at
+        if scanned > MAX_SCAN_BUDGET:
+            break
         if end is None or end - open_at > MAX_GROUP_LEN:
             i = match.end()
             continue
@@ -177,13 +262,15 @@ def fold_subexpressions(text: str):
         # Inside a double-quoted string the value is spliced in as-is; a `"`
         # or a backtick would break out of it, so those are escaped.
         inline = value.replace("`", "``").replace('"', '`"').replace("$", "`$")
-        text = text[:match.start()] + inline + text[end:]
-        i = match.start() + len(inline)
+        pieces.append(text[done:match.start()])
+        pieces.append(inline)
+        done = i = end
         folded += 1
 
     if not folded:
         return text, False, ""
-    return text, True, f"{folded} subexpression(s)"
+    pieces.append(text[done:])
+    return "".join(pieces), True, f"{folded} subexpression(s)"
 
 
 def fold_assignments(text: str):
