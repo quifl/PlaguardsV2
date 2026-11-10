@@ -13,9 +13,9 @@ import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, current_app, has_request_context, jsonify, redirect, render_template, request, session, url_for
 
 from ..GuardModules import PlagBatch, PlagStore
 
@@ -43,8 +43,19 @@ PDF_CSP = "frame-ancestors 'self'"
 DEFAULT_BIND = "127.0.0.1:8000"
 MIN_TOKEN_CHARS = 16
 LOGIN_ATTEMPTS, LOGIN_WINDOW_SECONDS = 5, 60
-# Reachable without signing in: the sign-in page itself, the files it needs, and the health check.
-OPEN_ENDPOINTS = frozenset({"login", "static", "health"})
+
+# CyberChef runs script from its recipes and needs 'unsafe-eval', so it must not share an origin with the
+# dashboard: a page running there could read the dashboard's pages and post to its forms. This computer's
+# two loopback names are two origins (their cookies, storage and requests are separate). CyberChef answers
+# on CHEF_HOST only, the dashboard on every other name, and each redirects the other's paths.
+CHEF_HOST = "127.0.0.1"
+DASHBOARD_HOST = "localhost"
+CHEF_ENDPOINTS = frozenset({"cyberchef_index", "cyberchef_asset"})
+# Answered the same on every name: it is a machine that asks (the container's health check), and the answer is constant.
+EITHER_NAME_ENDPOINTS = frozenset({"health"})
+# Reachable without signing in: the sign-in page itself, the files it needs, the health check, and the CyberChef
+# files on their own name (static, and the sample travels in the URL fragment, which no server receives).
+OPEN_ENDPOINTS = frozenset({"login", "static", "health"}) | CHEF_ENDPOINTS
 
 
 @dataclass(frozen=True)
@@ -124,6 +135,50 @@ def is_loopback(name: str) -> bool:
         return ipaddress.ip_address(name.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def _port() -> int | None:
+    try:
+        return urlsplit("//" + request.host).port
+    except ValueError:
+        return None
+
+
+def _url_on(name: str) -> str:
+    """This request's address on another host name: same scheme, port, path and query."""
+    port = _port()
+    query = request.query_string.decode("latin-1")
+    return (f"{request.scheme}://{name}" + (f":{port}" if port else "") + quote(request.path, safe="/")
+            + (f"?{query}" if query else ""))
+
+
+def chef_origin() -> str | None:
+    """Where CyberChef opens for the page being served: this computer's other loopback name, or None when
+    this address has no such name (a configured host name, or a server that listens on ::1 only)."""
+    if not has_request_context():
+        return None
+    name = host_name(request.host)
+    access = current_app.extensions["plaguards_access"]
+    if name == CHEF_HOST or not is_loopback(name) or access.bind_host.strip("[]") == "::1":
+        return None
+    port = _port()
+    return f"{request.scheme}://{CHEF_HOST}" + (f":{port}" if port else "")
+
+
+def _wrong_name(name: str):
+    """The answer to a request that reached the wrong one of the two origins, or None when it is on the right one."""
+    if request.endpoint in EITHER_NAME_ENDPOINTS or (name == CHEF_HOST) == (request.endpoint in CHEF_ENDPOINTS):
+        return None
+    if name == CHEF_HOST:                           # a dashboard page, asked for on CyberChef's name
+        if request.method in ("GET", "HEAD"):
+            return redirect(_url_on(DASHBOARD_HOST))
+        return refuse(400, "Wrong address", f"{CHEF_HOST} opens CyberChef only; the dashboard is at {DASHBOARD_HOST}.",
+                      "Open the dashboard at its own address and try again.")
+    if is_loopback(name) and chef_origin():         # CyberChef, asked for on the dashboard's name
+        return redirect(_url_on(CHEF_HOST))
+    return refuse(404, "CyberChef is not offered here",
+                  "CyberChef needs an address of its own, and this one has no second name for it.",
+                  f"Open the dashboard on the computer it runs on, using the name {DASHBOARD_HOST}.")
 
 
 def allowed_hosts(env=None) -> frozenset:
@@ -255,6 +310,9 @@ def init_app(app: Flask, db_path: str | None) -> None:
             return refuse(400, "Unknown host name",
                           "This server answers only to the names it was configured with, and the request used another.",
                           "To serve another name, add it to PLAGUARDSV2_ALLOWED_HOSTS and set PLAGUARDSV2_ACCESS_TOKEN.")
+        wrong_name = _wrong_name(name)
+        if wrong_name is not None:
+            return wrong_name
         if access.token and request.endpoint not in OPEN_ENDPOINTS and not session.get("authed"):
             if request.method in ("GET", "HEAD"):
                 return redirect(url_for("login", next=request.full_path.rstrip("?")))
@@ -304,11 +362,14 @@ def init_app(app: Flask, db_path: str | None) -> None:
         headers.setdefault("X-Content-Type-Options", "nosniff")
         headers.setdefault("Referrer-Policy", "no-referrer")
         headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        # The other loopback name, where CyberChef runs, cannot embed or read anything from this one.
+        headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
         if response.mimetype == "text/html":
             headers.setdefault("Content-Security-Policy", PAGE_CSP)
         elif response.mimetype == "application/pdf":
             headers.setdefault("Content-Security-Policy", PDF_CSP)
-        # Analyses, reports and exports are the analyst's, not a cache's.
-        if request.endpoint != "static":
+        # Analyses, reports and exports are the analyst's, not a cache's. The static files and CyberChef's
+        # (a few megabytes of script that hold no data) are fetched again only when they changed.
+        if request.endpoint != "static" and request.endpoint not in CHEF_ENDPOINTS:
             headers.setdefault("Cache-Control", "no-store")
         return response

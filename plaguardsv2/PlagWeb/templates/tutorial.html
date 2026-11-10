@@ -395,7 +395,9 @@
       database was found at its path, and the section has step-by-step instructions for
       getting them.</li>
     <li><strong>CyberChef (offline)</strong>. Whether the local CyberChef is installed,
-      with a link to open it, or the one command that installs it.</li>
+      with a link to open it, or the one command that installs it. It opens on its own
+      address, <span class="mono">127.0.0.1</span>, which is why the dashboard itself
+      answers on <span class="mono">localhost</span>.</li>
     <li><strong>General</strong>. How many analyses to keep, the analyst or
       organization name printed on reports, and the UTC offset used for every timestamp
       in reports and History.</li>
@@ -404,7 +406,8 @@
   </ol>
   <p class="why">Keys live in the local SQLite database on this machine. Only the extracted
   indicator value is ever sent to a provider, never your script, and never the
-  surrounding context.</p>
+  surrounding context. The dashboard listens on this computer only. If whoever runs it set an
+  access token, a sign-in page comes first and the sidebar has a <strong>Sign out</strong> button.</p>
   <div class="pocolo-actions">
     <a class="link-chip" href="#" data-start-tour="settings"><i class="bi bi-play-circle"></i> Show me this</a>
   </div>

@@ -125,11 +125,12 @@
     <details class="pass-log-details" id="encodedRuns" open>
       <summary>{{ encoded_runs|length|plural("encoded run") }} checked against CyberChef's decoders</summary>
       <p class="muted chef-note">
-        {% if cyberchef %}Open a run in the offline CyberChef to check the recipe or take it further. The data stays on this machine.
+        {% if chef_available %}Open a run in the offline CyberChef to check the recipe or take it further. The data stays on this machine.
+        {% elif cyberchef %}CyberChef is installed, but it opens only when you use the dashboard on this computer, at the address <span class="mono">localhost</span>.
         {% else %}To open these in CyberChef, install the offline copy with <code>python tools/fetch_cyberchef.py</code> and restart.{% endif %}
       </p>
       <table class="resolved-table chef-table">
-        <tr><th>Run</th><th>Recipe and result</th>{% if cyberchef %}<th class="chef-col"></th>{% endif %}</tr>
+        <tr><th>Run</th><th>Recipe and result</th>{% if chef_available %}<th class="chef-col"></th>{% endif %}</tr>
         {% for row in encoded_runs %}
         <tr>
           <td class="varval mono" title="{{ row.length }} characters">{{ row.preview|visible }}</td>
@@ -138,7 +139,7 @@
             <span class="varval-decoded mono">{{ row.output|visible }}</span>
             {% else %}<span class="muted">No recipe found. Still encoded, or encrypted with a key the sample does not contain.</span>{% endif %}
           </td>
-          {% if cyberchef %}
+          {% if chef_available %}
           <td class="chef-col">
             <a class="tbtn" href="{{ chef_url(row.run, row.recipe) }}" target="_blank" rel="noopener noreferrer"
                data-no-busy title="{{ 'Open with this recipe' if row.recipe else 'Open with CyberChef Magic' }}">
@@ -153,7 +154,7 @@
 
     <details class="original-details">
       <summary>Show original input</summary>
-      {% if cyberchef %}
+      {% if chef_available %}
       <a class="tbtn chef-original" href="{{ chef_url(analysis.original) }}" target="_blank" rel="noopener noreferrer"
          data-no-busy title="Open the original input with CyberChef Magic"><i class="bi bi-box-arrow-up-right"></i> Open in CyberChef</a>
       {% endif %}

@@ -84,8 +84,9 @@
   {% if cyberchef %}
   <p class="lede"><span class="key-state ok"><i class="bi bi-check-circle-fill"></i> CyberChef {{ cyberchef.version }} is installed.</span>
     The <strong>CyberChef</strong> buttons on a result page open it with the recipe already loaded.
-    It runs from this server and cannot send data anywhere else.
-    <a href="{{ url_for('cyberchef_index') }}" target="_blank" rel="noopener" data-no-busy>Open CyberChef</a></p>
+    It runs from this server, on its own address, and cannot send data anywhere else.
+    {% if chef_available %}<a href="{{ chef_url() }}" target="_blank" rel="noopener" data-no-busy>Open CyberChef</a>
+    {% else %}It opens only when you use the dashboard on this computer, at the address <span class="mono">localhost</span>.{% endif %}</p>
   {% else %}
   <p class="lede"><span class="key-state off"><i class="bi bi-x-circle"></i> Not installed.</span>
     Encoded runs are still decoded and their recipes listed. To open them in CyberChef, run
