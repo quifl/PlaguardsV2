@@ -200,6 +200,10 @@ def create_app(db_path: str | None = None) -> Flask:
         if not text.strip():
             flash("Paste a script or choose a file first.", "error")
             return redirect(url_for("index"))
+        if len(text.encode("utf-8")) > PlagBatch.MAX_ENTRY_BYTES:
+            flash(f"That script is larger than the {PlagBatch.limits()['entry_mb']} MB limit. "
+                  f"Analyze a smaller part of it, or split it into several files.", "error")
+            return redirect(url_for("index"))
 
         result = PlagEngine.run_analysis(
             text, filename="pasted-script", skip_intel=skip_intel, conn=conn,

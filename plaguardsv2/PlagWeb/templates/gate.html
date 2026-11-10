@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}PlaguardsV2{% endblock %}</title>
+  <link rel="icon" href="{{ url_for('static', filename='assets/plaguard-logo.png') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  {# Stands apart from the sidebar layout: no navigation, and nothing read from the database, because
+     it is also what an unsigned-in visitor and a refused request get. #}
+  <main class="gate">
+    <h1 class="sitename">Plaguards<span class="brand-accent">V2</span></h1>
+    <div class="tool-card">
+      {% block card %}{% endblock %}
+    </div>
+  </main>
+</body>
+</html>

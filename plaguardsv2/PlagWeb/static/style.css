@@ -1150,3 +1150,10 @@ pre, code { max-width: 100%; }
 }
 .tutorial-card code, .tutorial-card .mono { font-size: 13.5px; color: var(--accent); }
 .pocolo-tip .bubble { font-size: 14.5px; }
+
+/* Pages that stand alone, outside the sidebar layout: sign-in, and the pages that refuse a request. */
+.gate { max-width: 520px; margin: 10vh auto 0; padding: 0 16px 32px; }
+.gate .sitename { margin: 0 0 18px; font-size: 26px; }
+.gate .tool-card h2 { margin: 0 0 10px; font-size: 20px; }
+.gate .tool-card p { margin: 0 0 12px; }
+.gate .gate-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }

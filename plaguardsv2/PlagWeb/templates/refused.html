@@ -1,0 +1,8 @@
+{% extends "gate.html" %}
+{% block title %}{{ heading }} - PlaguardsV2{% endblock %}
+{% block card %}
+<h2>{{ heading }}</h2>
+<p>{{ message }}</p>
+{% if next_step %}<p class="muted">{{ next_step }}</p>{% endif %}
+{% if back %}<div class="gate-actions"><a class="btn btn-outline" href="{{ back }}">Back to Analyze</a></div>{% endif %}
+{% endblock %}

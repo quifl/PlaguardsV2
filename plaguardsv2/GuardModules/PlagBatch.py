@@ -18,6 +18,8 @@ from . import PlagEncode, PlagFilter
 MAX_ENTRIES = 200
 MAX_ENTRY_BYTES = 5_000_000
 MAX_TOTAL_BYTES = 100_000_000
+# An archive's central directory is read whole before any entry is looked at.
+MAX_ARCHIVE_MEMBERS = 20_000
 
 
 def limits() -> dict:
@@ -53,8 +55,11 @@ def extract_zip(data: bytes, budget: int | None = None,
     except zipfile.BadZipFile as exc:
         raise BatchError(f"Not a readable zip archive: {exc}") from exc
 
+    members = archive.infolist()
+    if len(members) > MAX_ARCHIVE_MEMBERS:
+        raise BatchError(f"The archive lists {len(members):,} entries; the most read is {MAX_ARCHIVE_MEMBERS:,}.")
     total = 0
-    for info in archive.infolist():
+    for info in members:
         if len(results) >= room:
             skipped.append(f"stopped after {MAX_ENTRIES} files")
             break
@@ -116,12 +121,17 @@ def collect(uploads) -> tuple[list[tuple[str, str]], list[str]]:
             skipped.append(f"stopped after {MAX_ENTRIES} files")
             break
 
-        raw = upload.read()
         name = PlagFilter.sanitize_filename(upload.filename)
 
+        # Reads are bounded by what the submission may still hold, so a file the limits refuse is
+        # never pulled into memory whole.
         if is_zip(upload.filename):
-            entries, notes = extract_zip(raw, budget=MAX_TOTAL_BYTES - total,
-                                          room=MAX_ENTRIES - len(results))
+            allowance = MAX_TOTAL_BYTES - total
+            raw = upload.read(allowance + 1)
+            if len(raw) > allowance:
+                skipped.append(f"{name} (larger than the {MAX_TOTAL_BYTES // 1_000_000} MB submission limit)")
+                continue
+            entries, notes = extract_zip(raw, budget=allowance, room=MAX_ENTRIES - len(results))
             results.extend(entries)
             skipped.extend(notes)
             total += sum(len(text) for _, text in entries)
@@ -130,6 +140,7 @@ def collect(uploads) -> tuple[list[tuple[str, str]], list[str]]:
         if not PlagFilter.validate_file_extension(upload.filename):
             skipped.append(f"{name} (unsupported type)")
             continue
+        raw = upload.read(MAX_ENTRY_BYTES + 1)
         if len(raw) > MAX_ENTRY_BYTES:
             skipped.append(f"{name} (larger than {MAX_ENTRY_BYTES // 1_000_000} MB)")
             continue
