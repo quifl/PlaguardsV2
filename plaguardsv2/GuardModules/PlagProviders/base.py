@@ -120,6 +120,9 @@ def explain_exception(exc: Exception, timeout: float) -> str:
 def safe_json_request(method: str, url: str, **kwargs) -> tuple[int | None, dict | None, str | None]:
     """Returns (status_code, json_body, error_message). Never raises."""
     timeout = kwargs.pop("timeout", 15)
+    # An API answers where it is asked. A redirect would carry the key header to a host the provider
+    # did not name, so it is reported as an unexpected status instead of followed.
+    kwargs.setdefault("allow_redirects", False)
     try:
         resp = requests.request(method, url, timeout=timeout, **kwargs)
     except requests.RequestException as exc:

@@ -1,14 +1,16 @@
-"""Small chart renderer for the PDF report - headless matplotlib (Agg
-backend), output as base64 PNG data URIs so they can be embedded directly
-in the report's HTML via xhtml2pdf."""
+"""Small chart renderer for the PDF report: matplotlib's object API, output as base64 PNG data URIs
+so they can be embedded directly in the report's HTML via xhtml2pdf.
+
+Figures are built and dropped one at a time, never registered anywhere: the module-level state that
+matplotlib's state-machine interface keeps is shared by every thread, and a web server renders
+several reports at once.
+"""
 from __future__ import annotations
 
 import base64
 import io
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 
 _SEVERITY_COLORS = {"high": "#e5566b", "medium": "#e3a83c", "low": "#3fc07a", "info": "#8592ac"}
 _TRIAGE_COLORS = {
@@ -19,10 +21,9 @@ _TRIAGE_COLORS = {
 }
 
 
-def _fig_to_data_uri(fig) -> str:
+def _fig_to_data_uri(fig: Figure) -> str:
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=150, bbox_inches="tight", transparent=True)
-    plt.close(fig)
     encoded = base64.b64encode(buf.getvalue()).decode()
     return f"data:image/png;base64,{encoded}"
 
@@ -33,7 +34,8 @@ def severity_bar_chart(counts: dict) -> str:
     values = [counts.get(k, 0) for k in keys]
     colors = [_SEVERITY_COLORS[k] for k in keys]
 
-    fig, ax = plt.subplots(figsize=(4.6, 2.2))
+    fig = Figure(figsize=(4.6, 2.2))
+    ax = fig.subplots()
     bars = ax.barh(labels, values, color=colors)
     ax.invert_yaxis()
     ax.set_xlabel("Findings", color="#000000", fontsize=8.5)
@@ -45,7 +47,7 @@ def severity_bar_chart(counts: dict) -> str:
     for bar, value in zip(bars, values, strict=True):
         if value:
             ax.text(bar.get_width() + max(values) * 0.02, bar.get_y() + bar.get_height() / 2,
-                     str(value), va="center", fontsize=8.5, color="#000000")
+                    str(value), va="center", fontsize=8.5, color="#000000")
     fig.tight_layout()
     return _fig_to_data_uri(fig)
 
@@ -65,7 +67,8 @@ def triage_pie_chart(counts: dict) -> str:
     colors = [_TRIAGE_COLORS[k] for k in keys]
     labels = [labels_map[k] for k in keys]
 
-    fig, ax = plt.subplots(figsize=(3.2, 2.4))
+    fig = Figure(figsize=(3.2, 2.4))
+    ax = fig.subplots()
     ax.pie(values, labels=labels, colors=colors, autopct="%1.0f%%",
            textprops={"fontsize": 7.5, "color": "#000000"}, wedgeprops={"linewidth": 1, "edgecolor": "#ffffff"})
     ax.axis("equal")

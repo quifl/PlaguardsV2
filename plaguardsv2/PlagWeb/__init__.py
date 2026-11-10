@@ -134,6 +134,11 @@ def create_app(db_path: str | None = None) -> Flask:
             "lookup_types": PlagGrep.LOOKUP_TYPES,
         }
 
+    @app.route("/health")
+    def health():
+        """For the container's health check, and for anyone asking whether it is up: no data, no database."""
+        return jsonify({"status": "ok"})
+
     @app.route("/")
     def index():
         return render_template("index.html", lookup=None)

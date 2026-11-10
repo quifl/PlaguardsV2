@@ -103,6 +103,13 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     # Waits up to 5s on a locked database instead of failing at once, so ordinary
     # contention from a concurrent batch doesn't become per-file failures.
     conn.execute("PRAGMA busy_timeout = 5000")
+    # Deleted samples are overwritten with zeros, not left in free pages: History holds scripts the
+    # analyst believes hostile, and "clear history" should mean it. WAL lets a report render while a
+    # batch is writing; an in-memory database and a file system without it keep their own mode.
+    conn.execute("PRAGMA secure_delete = ON")
+    if str(path) != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
     conn.executescript(SCHEMA)
     _ensure_column(conn, "analyses", "source_kind", "TEXT NOT NULL DEFAULT 'pasted'")
     _ensure_column(conn, "analyses", "resolved_vars", "TEXT NOT NULL DEFAULT '{}'")

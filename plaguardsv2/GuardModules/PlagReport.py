@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +17,11 @@ from xhtml2pdf import pisa
 
 from . import (PlagCharts, PlagConfig, PlagEncode, PlagExplain, PlagGeo, PlagGrep,
                PlagMitre, PlagSanitize, PlagWatermark)
+
+# Joining the front matter to the body makes pypdf compare annotation lists and warn ("Annotation sizes
+# differ") on every report. The PDFs are made here, the warning says nothing about them, and left alone
+# it prints on the server's console once per report.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 TEMPLATE_DIR = Path(__file__).parent / "report_templates"
 LOGO_PATH = Path(__file__).parent.parent / "PlagWeb" / "static" / "assets" / "plaguard-logo.png"
