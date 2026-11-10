@@ -583,13 +583,20 @@ def create_app(db_path: str | None = None) -> Flask:
                         PlagConfig.set_utc_offset(conn, offset_value)
                     flash("General settings saved.", "success")
             elif form_type == "geoip":
-                missing = []
+                missing, refused = [], []
                 for kind in PlagConfig.GEOIP_DB_KEYS:
                     path = request.form.get(f"geoip_{kind}_db", "").strip()
+                    if path and PlagGeo.local_path(path) is None:
+                        refused.append(kind)            # kept as it was: nothing is saved for this field
+                        continue
                     PlagConfig.set_geoip_db_path(conn, kind, path)
                     if path and PlagGeo.resolve_database(path, kind) is None:
                         missing.append(kind)
-                flash("Geolocation settings saved.", "success")
+                flash("Geolocation settings saved." if not refused else "Geolocation settings saved, except where noted.",
+                      "success")
+                for kind in refused:
+                    flash(f"The {PlagGeo.DATABASE_LABELS[kind]} path was not saved: only a path on this computer is "
+                          f"accepted, not a network share, a device or a drive root.", "error")
                 for kind in missing:
                     flash(f"No GeoLite2 {PlagGeo.DATABASE_LABELS[kind]} database found at that path; "
                           f"addresses won't be located from it until one is.", "error")

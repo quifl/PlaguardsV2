@@ -21,6 +21,7 @@ threat-intel provider with no key.
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 import tarfile
 import threading
@@ -123,7 +124,48 @@ def reverse_dns(value: str, timeout: float = REVERSE_DNS_TIMEOUT) -> str:
         return ""
 
 
+# What a Settings path may lead to, and how much of the disk may be looked at to find out. The path is
+# typed into a web form, so it is checked before anything touches the filesystem: a network share would
+# make this machine authenticate to whoever named it, a device name blocks, and a drive root invites a walk.
+_DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))})
+MAX_DATABASES_PER_FOLDER = 50
+ARCHIVE_MAX_MEMBERS = 16
+ARCHIVE_MAX_BYTES = 500 * 1024 * 1024
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz")
+
+
+def local_path(value: str) -> Path | None:
+    """`value` as a Path when it can only name a local file or folder, else None. No filesystem call is made.
+
+    Refused: a path that starts with two slashes or two backslashes (a network share, and the extended-length
+    and device prefixes), a device name anywhere in the path, an NTFS stream (a colon after the drive
+    letter), and a bare drive root or `/`, which would be walked.
+    """
+    text = (value or "").strip().strip('"')
+    if not text or "\x00" in text or text.startswith(("\\\\", "//")):
+        return None
+    parts = [part for part in re.split(r"[\\/]+", text) if part]
+    if parts and re.fullmatch(r"[A-Za-z]:", parts[0]):
+        parts = parts[1:]
+    if not parts:
+        return None
+    for part in parts:
+        if ":" in part or part.split(".")[0].strip().lower() in _DEVICE_NAMES:
+            return None
+    return Path(text)
+
+
+def _find(root: Path, pattern: str, limit: int = MAX_DATABASES_PER_FOLDER) -> list[Path]:
+    """Files matching `pattern` in `root` and the two folders below it: a bounded look, never a walk of the disk."""
+    found: list[Path] = []
+    for level in ("", "*/", "*/*/"):
+        for hit in root.glob(level + pattern):
+            found.append(hit)
+            if len(found) >= limit:
+                return sorted(found)
+    return sorted(found)
+
+
 _KIND_HINTS = ("asn", "city", "country")  # checked in this order; no name matches two
 
 
@@ -148,12 +190,21 @@ def _extract_archive(archive: Path, cache_dir: Path) -> Path:
             stem = stem[: -len(suffix)]
             break
     dest = cache_dir / stem
-    if dest.is_dir() and any(dest.rglob("*.mmdb")):
+    if dest.is_dir() and _find(dest, "*.mmdb"):
         return dest
     dest.mkdir(parents=True, exist_ok=True)
     try:
         with tarfile.open(archive) as tar:
-            tar.extractall(dest, filter="data")
+            wanted, total = [], 0
+            for index, member in enumerate(tar):
+                if index >= ARCHIVE_MAX_MEMBERS:
+                    raise ValueError("more members than a MaxMind download has")
+                if member.isreg() and member.name.lower().endswith(".mmdb"):
+                    total += member.size
+                    if total > ARCHIVE_MAX_BYTES:
+                        raise ValueError("databases larger than the limit")
+                    wanted.append(member)
+            tar.extractall(dest, members=wanted, filter="data")
     except Exception:
         pass  # left empty; the caller's glob simply finds nothing
     return dest
@@ -214,23 +265,25 @@ def _resolve_one(path: str, kind: str, cache_dir: Path | None = None) -> str | N
     """
     if not path:
         return None
-    root = Path(path)
-    if not root.exists():
+    root = local_path(path)
+    if root is None or not root.exists():
         return None
 
     if cache_dir is None:
         cache_dir = Path("data") / "geolite2_cache"
 
     if root.is_file():
-        if root.name.lower().endswith(_ARCHIVE_SUFFIXES):
-            return _pick(sorted(_extract_archive(root, cache_dir).rglob("*.mmdb")), kind)
-        return str(root)
+        name = root.name.lower()
+        if name.endswith(_ARCHIVE_SUFFIXES):
+            return _pick(_find(_extract_archive(root, cache_dir), "*.mmdb"), kind)
+        # A database, trusted for whichever field it was entered in. Any other file is not one.
+        return str(root) if name.endswith(".mmdb") else None
 
-    mmdbs = sorted(root.rglob("*.mmdb"))
+    mmdbs = _find(root, "*.mmdb")
     if not mmdbs:
         for suffix in _ARCHIVE_SUFFIXES:
-            for archive in sorted(root.rglob(f"*{suffix}")):
-                mmdbs += sorted(_extract_archive(archive, cache_dir).rglob("*.mmdb"))
+            for archive in _find(root, f"*{suffix}"):
+                mmdbs += _find(_extract_archive(archive, cache_dir), "*.mmdb")
     return _pick(mmdbs, kind)
 
 
