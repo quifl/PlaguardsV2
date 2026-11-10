@@ -23,11 +23,11 @@ _INVISIBLE_RE = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" if a != b else chr
 
 
 def _control(match: re.Match) -> str:
-    return "\\x%02x" % ord(match.group(0))
+    return f"\\x{ord(match.group(0)):02x}"
 
 
 def _invisible(match: re.Match) -> str:
-    return "<U+%04X>" % ord(match.group(0))
+    return f"<U+{ord(match.group(0)):04X}>"
 
 
 def visible(text: str) -> str:
