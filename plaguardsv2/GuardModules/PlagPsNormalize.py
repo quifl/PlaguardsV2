@@ -25,7 +25,6 @@ _DASHES = "–—―"
 # Dash look-alikes PowerShell does NOT accept: flagged, never rewritten.
 _LOOKALIKE_DASHES = "‒−﹘﹣－"
 
-_QUOTE_MAP = str.maketrans({**{c: "'" for c in _SINGLE_QUOTES}, **{c: '"' for c in _DOUBLE_QUOTES}})
 _DASH_MAP = str.maketrans({c: "-" for c in _DASHES})
 
 ALIAS_FILE = Path(__file__).with_name("ps51_aliases.json")
@@ -43,6 +42,133 @@ def _outside_strings(text: str, fn) -> tuple[str, int]:
     return "".join(out), total
 
 
+_SINGLE_ANY = "'" + _SINGLE_QUOTES
+_DOUBLE_ANY = '"' + _DOUBLE_QUOTES
+_QUOTE_START_RE = re.compile("[" + _SINGLE_ANY + _DOUBLE_ANY + "#<`]")
+_SINGLE_STOP_RE = re.compile("[" + _SINGLE_ANY + "]")
+_DOUBLE_STOP_RE = re.compile("[`" + _DOUBLE_ANY + "$]")
+_CODE_STOP_RE = re.compile("[()" + _SINGLE_ANY + _DOUBLE_ANY + "]")
+_TOKEN_BREAK = " \t\r\n;|(){}=,"
+_MAX_QUOTE_NEST = 16
+
+
+class _QuoteReader:
+    """Reads a text the way PowerShell's tokenizer finds its strings, to say which
+    typographic quotes are delimiters. The single-quote family (' ‘ ’ ‚ ‛) and the
+    double-quote family (" “ ” „) each close what a member of the family opened;
+    the other family is data inside it. A doubled quote of the family is one quote,
+    a backtick escapes the next character in a double-quoted string, and the `$( )`
+    of one is code, strings of its own included. Comments are left as they are."""
+
+    def __init__(self, text: str):
+        self.text = text
+        self.chars = list(text)
+        self.rewritten = 0
+
+    def plain(self, at: int, quote: str) -> None:
+        if self.chars[at] != quote:
+            self.chars[at] = quote
+            self.rewritten += 1
+
+    def single(self, i: int) -> int:
+        """The index past the single-quoted string whose quote is at `i`."""
+        text, n = self.text, len(self.text)
+        self.plain(i, "'")
+        j = i + 1
+        while True:
+            stop = _SINGLE_STOP_RE.search(text, j)
+            if stop is None:
+                return n
+            self.plain(stop.start(), "'")
+            if stop.end() < n and text[stop.end()] in _SINGLE_ANY:
+                self.plain(stop.end(), "'")
+                j = stop.end() + 1
+                continue
+            return stop.end()
+
+    def double(self, i: int, depth: int) -> int:
+        """The index past the double-quoted string whose quote is at `i`."""
+        text, n = self.text, len(self.text)
+        self.plain(i, '"')
+        j = i + 1
+        while j < n:
+            stop = _DOUBLE_STOP_RE.search(text, j)
+            if stop is None:
+                return n
+            c, at = stop.group(), stop.start()
+            if c == "`":
+                j = at + 2
+            elif c == "$":
+                if text.startswith("(", at + 1) and depth < _MAX_QUOTE_NEST:
+                    j = self.code(at + 2, depth + 1)
+                else:
+                    j = at + 1
+            else:
+                self.plain(at, '"')
+                if stop.end() < n and text[stop.end()] in _DOUBLE_ANY:
+                    self.plain(stop.end(), '"')
+                    j = stop.end() + 1
+                    continue
+                return stop.end()
+        return n
+
+    def code(self, i: int, depth: int) -> int:
+        """The index past the `)` that closes the `$(` whose body starts at `i`."""
+        text, n, parens = self.text, len(self.text), 1
+        while i < n:
+            stop = _CODE_STOP_RE.search(text, i)
+            if stop is None:
+                return n
+            c, i = stop.group(), stop.start()
+            if c == "(":
+                parens += 1
+                i += 1
+            elif c == ")":
+                parens -= 1
+                i += 1
+                if parens == 0:
+                    return i
+            elif c in _SINGLE_ANY:
+                i = self.single(i)
+            else:
+                i = self.double(i, depth)
+        return n
+
+    def run(self) -> tuple[str, int]:
+        text, n, i = self.text, len(self.text), 0
+        while i < n:
+            m = _QUOTE_START_RE.search(text, i)
+            if m is None:
+                break
+            i, c = m.start(), m.group()
+            if c == "#":
+                if i == 0 or text[i - 1] in _TOKEN_BREAK:
+                    eol = text.find("\n", i)
+                    i = n if eol == -1 else eol
+                else:
+                    i += 1
+            elif c == "<":
+                if text.startswith("<#", i):
+                    close = text.find("#>", i + 2)
+                    i = n if close == -1 else close + 2
+                else:
+                    i += 1
+            elif c == "`":
+                i += 2
+            elif c in _SINGLE_ANY:
+                i = self.single(i)
+            else:
+                i = self.double(i, 0)
+        return "".join(self.chars), self.rewritten
+
+
+def normalise_quotes(text: str) -> tuple[str, int]:
+    """Typographic quotes written as plain ones where PowerShell reads them as the
+    delimiters of a string, and nowhere else: `‘abc’` is `'abc'`, but the `“` inside
+    `'say “hi”'` is data and stays. Returns (text, how many quotes were rewritten)."""
+    return _QuoteReader(text).run()
+
+
 class UnicodeNormalize(Pass):
     id = "ps.unicode"
     kind = Kind.NORMALIZE
@@ -55,8 +181,10 @@ class UnicodeNormalize(Pass):
     def apply(self, text, ctx):
         if any(c in text for c in _LOOKALIKE_DASHES):
             ctx.artifact.flags.add("dash-lookalike-not-normalised")
-        quotes = sum(text.count(c) for c in _SINGLE_QUOTES + _DOUBLE_QUOTES)
-        new = text.translate(_QUOTE_MAP) if quotes else text
+        quotes = 0
+        new = text
+        if any(c in text for c in _SINGLE_QUOTES + _DOUBLE_QUOTES):
+            new, quotes = normalise_quotes(text)
         dashes = 0
         if any(c in new for c in _DASHES):
             def swap(chunk):

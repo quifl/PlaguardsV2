@@ -14,7 +14,7 @@ from __future__ import annotations
 import bisect
 import re
 
-from . import PlagDeobfus, PlagEncode, PlagGates, PlagRouter
+from . import PlagDeobfus, PlagEncode, PlagGates, PlagLiteral, PlagRouter
 from .PlagArtifact import ChildSpec, Edge, Lang
 from .PlagPassApi import Kind, Pass, PassResult, Record, child_token
 
@@ -206,7 +206,8 @@ class FromBase64Layers(Pass):
 
         for pattern, decoder in ((PlagDeobfus._FROMBASE64_WRAPPED_RE, PlagDeobfus._decode_b64_wrapped),
                                  (PlagDeobfus._FROMBASE64_PLAIN_RE, _bounded_plain(ctx.limits))):
-            current = pattern.sub(substitute(decoder, PlagDeobfus._find_string_spans(current)), current)
+            literals = tuple((s, e) for s, e, _k in PlagLiteral.scan(current, PlagLiteral.PS).literals)
+            current = pattern.sub(substitute(decoder, literals), current)
         if not children and not inlined:
             return PassResult()
         detail = f"{len(children) + inlined} literal(s)" + (f", {len(children)} as layer(s)" if children else "")

@@ -53,6 +53,11 @@ _LITERALS = {
     "fold_subexpressions": "off",
     "_normalize_base64_whitespace": "off",
     "_fold_string_concatenation": "concat",
+    # In-place decoders that may consume a whole literal (a call's argument), never
+    # write into one: a call inside a here-string body, a payload line inside a
+    # multi-line literal. They are code for a child layer.
+    "_decode_url_encoded": "fold",
+    "_decode_standalone_payloads": "fold",
 }
 
 _MODULE_PREFIX = {

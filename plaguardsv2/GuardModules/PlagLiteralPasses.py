@@ -16,7 +16,7 @@ from __future__ import annotations
 import bisect
 import re
 
-from . import PlagArith, PlagDeobfus, PlagEncode, PlagJs, PlagJsLayer, PlagLiteral, PlagVbs
+from . import PlagArith, PlagDeobfus, PlagEncode, PlagFold, PlagJs, PlagJsLayer, PlagLiteral, PlagVbs
 from .PlagArtifact import Lang
 from .PlagLiteral import JS, PS, VBS
 from .PlagPassApi import Kind, Pass, PassResult, Record
@@ -59,7 +59,10 @@ _JS_SLICE_RE = re.compile(
     r"(?:,\s*(?P<b>-?\d{1,6})\s*)?\)", re.IGNORECASE)
 _JS_CASE_RE = re.compile(
     rf"(?P<t>{_JS_Q})\s*\.\s*(?P<m>toUpperCase|toLowerCase|trim)\s*\(\s*\)", re.IGNORECASE)
+_JS_CASE_NEXT_RE = re.compile(r"\s*\.\s*(?P<m>toUpperCase|toLowerCase|trim)\s*\(\s*\)", re.IGNORECASE)
 _JS_CASE_OPS = {"touppercase": str.upper, "tolowercase": str.lower, "trim": str.strip}
+# Characters of text js.string_methods may read, over all its rounds, in one layer.
+_METHOD_WORK = 6_000_000
 _JS_ATOB_RE = re.compile(rf"\batob\s*\(\s*(?P<v>{_JS_Q})\s*\)", re.IGNORECASE)
 _JS_UNESCAPE_RE = re.compile(
     rf"\b(?:unescape|decodeURI|decodeURIComponent)\s*\(\s*(?P<v>{_JS_Q})\s*\)", re.IGNORECASE)
@@ -269,20 +272,32 @@ class JsStringMethods(Pass):
                 edits.append((m.start(), m.end(), PlagJsLayer.quote(cut)))
         for m in _JS_CASE_RE.finditer(skel):
             if _whole(ends, m, ("t",)):
-                edits.append((m.start(), m.end(), PlagJsLayer.quote(_JS_CASE_OPS[m.group("m").lower()](value(m, "t")))))
+                # `.toLowerCase().trim()...`: the whole run of case calls goes at once.
+                result, end = _JS_CASE_OPS[m.group("m").lower()](value(m, "t")), m.end()
+                while (more := _JS_CASE_NEXT_RE.match(skel, end)) is not None:
+                    result, end = _JS_CASE_OPS[more.group("m").lower()](result), more.end()
+                edits.append((m.start(), end, PlagJsLayer.quote(result)))
         return PlagLiteral.disjoint(edits)
 
     def apply(self, text, ctx):
         if "." not in text:
             return PassResult()
         hits = 0
+        # Every round reads the whole text again, and a chain of other calls folds one call a
+        # round: the work this pass may do in one layer is bounded.
+        state = ctx.state if ctx is not None else {}
+        budget = state.get("js_string_methods_chars", _METHOD_WORK)
         # Repeated, because folding an inner call can expose an outer one.
         for _ in range(20):
+            if budget <= 0:
+                break
             edits = self._round(text)
+            budget -= len(text)
             if not edits:
                 break
             text = PlagLiteral.apply_edits(text, edits)
             hits += len(edits)
+        state["js_string_methods_chars"] = budget
         if not hits:
             return PassResult()
         return PassResult(text, records=[Record(self.label, f"{hits} call(s)")])
@@ -520,7 +535,9 @@ class PsConcat(Pass):
     """`'a' + 'b'` -> `'ab'` between two whole literals. The legacy pass is a
     regular expression that tries every position, so a long run of quotes made
     it quadratic; this one reads the literals the lexer found and the text
-    between each neighbouring pair."""
+    between each neighbouring pair. A double-quoted literal that interpolates
+    is left alone: joined into a single-quoted one its `$name` would stop
+    meaning the variable."""
 
     id = "ps.concat"
     kind = Kind.FOLD
@@ -533,15 +550,16 @@ class PsConcat(Pass):
     def apply(self, text, ctx):
         if "+" not in text:
             return PassResult()
-        spans = PlagDeobfus._find_string_spans(text)
+        spans = PlagLiteral.ps_spans(text)
         edits, i = [], 0
         while i + 1 < len(spans):
             (first_start, first_end), (second_start, second_end) = spans[i], spans[i + 1]
-            if self._PLUS_RE.fullmatch(text, first_end, second_start) is None:
+            first, second = text[first_start:first_end], text[second_start:second_end]
+            if (self._PLUS_RE.fullmatch(text, first_end, second_start) is None
+                    or (first[0] == '"' and "$" in first) or (second[0] == '"' and "$" in second)):
                 i += 1
                 continue
-            joined = (PlagDeobfus._unescape_ps_string(text[first_start:first_end])
-                      + PlagDeobfus._unescape_ps_string(text[second_start:second_end]))
+            joined = PlagDeobfus._unescape_ps_string(first) + PlagDeobfus._unescape_ps_string(second)
             edits.append((first_start, second_end, PlagDeobfus._make_ps_literal(joined)))
             i += 2
         return _result(text, edits, self.label, f"{len(edits)} pair(s)")
@@ -561,7 +579,7 @@ class PsIndex(Pass):
         if "[" not in text:
             return PassResult()
         edits = []
-        for start, end in PlagDeobfus._find_string_spans(text):
+        for start, end in PlagLiteral.ps_spans(text):
             m = self._INDEX_RE.match(text, end)
             if m is None:
                 continue
@@ -590,7 +608,7 @@ class PsFormat(Pass):
     def apply(self, text, ctx):
         if "-f" not in text.lower():
             return PassResult()
-        spans = PlagDeobfus._find_string_spans(text)
+        spans = PlagLiteral.ps_spans(text)
         by_start = {start: k for k, (start, _end) in enumerate(spans)}
         edits, placeholders, k = [], 0, 0
         while k < len(spans):
@@ -662,6 +680,69 @@ class PsBxor(Pass):
         return PassResult(new, records=[Record(self.label, f"{count} value(s)")]) if count else PassResult()
 
 
+_ESCAPED_SUBEXPR_RE = re.compile(r"(?<!`)((?:``)*`)\$\(")
+_DOLLAR_MARK, _HERE_MARK = "\x01", "\x02"
+
+
+class PsSubexpressions(Pass):
+    """`"$([char]72)$([char]105)"` -> `"Hi"`, as PlagFold.fold_subexpressions does it, with two
+    things that function does not know: an escaped `` `$( `` is text, not a subexpression, and
+    the body of a single-quoted here-string is data (code for the layer a handoff opens from it).
+    Both are held back from it."""
+
+    id = "ps.subexpressions"
+    kind = Kind.FOLD
+    languages = Lang.PS_LIKE
+    replaces = ("legacy.ps.fold_subexpressions",)
+    literals = "off"
+    label = "collapsed $(...) subexpressions"
+
+    def apply(self, text, ctx):
+        if "$(" not in text:
+            return PassResult()
+        masked, bodies = text, []
+        if _DOLLAR_MARK not in text and _HERE_MARK not in text:
+            masked = _ESCAPED_SUBEXPR_RE.sub(lambda m: m.group(1) + _DOLLAR_MARK + "(", text)
+            if "@'" in text:
+                pieces, last = [], 0
+                for start, end, kind in PlagLiteral.scan(text, PS).literals:
+                    if kind == "here" and text[start + 1] == "'":
+                        pieces.append(masked[last:start])
+                        pieces.append(f"{_HERE_MARK}{len(bodies)}{_HERE_MARK}")
+                        bodies.append(text[start:end])
+                        last = end
+                masked = "".join(pieces) + masked[last:] if bodies else masked
+        new, changed, detail = PlagFold.fold_subexpressions(masked)
+        if not changed:
+            return PassResult()
+        new = new.replace(_DOLLAR_MARK, "$")
+        for n, original in enumerate(bodies):
+            new = new.replace(f"{_HERE_MARK}{n}{_HERE_MARK}", original)
+        return PassResult(new, records=[Record(self.label, detail)]) if new != text else PassResult()
+
+
+class PsBackticks(Pass):
+    """`i`ex` -> `iex`: a backtick between two letters or digits, in code. The
+    legacy pass cuts the text at the literals a regex finds, so a `"`r`n"` nested
+    in the `$( )` of a double-quoted string was read as code and lost its
+    backtick (PowerShellGet's own module has six); this one reads the lexer's
+    literals, here-strings and nested strings included."""
+
+    id = "ps.backticks"
+    kind = Kind.NORMALIZE
+    languages = Lang.PS_LIKE
+    replaces = ("legacy.ps.strip_junk_backticks",)
+    label = "stripped junk backtick escapes"
+    _TICK_RE = re.compile(r"(?<=[A-Za-z0-9])`(?=[A-Za-z0-9])")
+
+    def apply(self, text, ctx):
+        if "`" not in text:
+            return PassResult()
+        skeleton = PlagLiteral.skeleton(text, PS)
+        edits = [(m.start(), m.end(), "") for m in self._TICK_RE.finditer(skeleton)]
+        return _result(text, edits, self.label, f"{len(edits)} backtick(s)")
+
+
 def js_replacements() -> dict[str, list[Pass]]:
     """Legacy JScript pass id -> the token-aware passes that take its place,
     in the order the legacy pass ran."""
@@ -689,4 +770,6 @@ def ps_replacements() -> dict[str, list[Pass]]:
         "legacy.ps.fold_string_concatenation": [PsConcat()],
         "legacy.ps.resolve_string_indexing": [PsIndex()],
         "legacy.ps.fold_format_operator": [PsFormat()],
+        "legacy.ps.strip_junk_backticks": [PsBackticks()],
+        "legacy.ps.fold_subexpressions": [PsSubexpressions()],
     }

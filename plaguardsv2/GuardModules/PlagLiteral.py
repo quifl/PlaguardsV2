@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate
 
-from . import PlagDeobfus, PlagJsLayer, PlagVbsLayer
+from . import PlagDeobfus, PlagJsLayer, PlagScan, PlagVbsLayer
 from .PlagArtifact import Lang
 
 JS, VBS, PS = "js", "vbs", "ps"
@@ -62,15 +62,72 @@ def _last_terminators(text: str) -> tuple[int, int]:
     return text.rfind("\n'@"), text.rfind('\n"@')
 
 
-def here_end(text: str, body_start: int, quote: str) -> int | None:
+_MAX_HERE_NEST = 8
+_SUBEXPR_STOP_HERE_RE = re.compile(r"""['"()@]""")
+
+
+def _subexpression_end(text: str, i: int, budget: list, depth: int) -> int | None:
+    """Just past the `)` that closes the `$(` whose body starts at `i`, with the
+    strings and here-strings inside it read as literals; None if it never closes.
+    `budget[0]` is the number of characters the search may still read."""
+    began, n, parens = i, len(text), 1
+    result = None
+    while i < n and budget[0] > 0:
+        m = _SUBEXPR_STOP_HERE_RE.search(text, i)
+        if m is None:
+            break
+        i, c = m.start(), m.group()
+        if c == "'":
+            i = PlagScan.literal_end(text, i)
+        elif c == '"':
+            i = nested_end(text, i)
+        elif c == "@":
+            header = _HERE_HEADER_RE.match(text, i)
+            end = here_end(text, header.end(), header.group("q"), budget, depth + 1) if header else None
+            i = i + 1 if end is None else end
+        elif c == "(":
+            parens += 1
+            i += 1
+        else:
+            parens -= 1
+            i += 1
+            if parens == 0:
+                result = i
+                break
+        budget[0] -= 1
+    budget[0] -= i - began
+    return result
+
+
+def here_end(text: str, body_start: int, quote: str, budget: list | None = None, depth: int = 0) -> int | None:
     """Just past the `'@` that closes the here-string whose header ended at
     `body_start`; None if nothing closes it. A header that opens nothing used
     to be searched against the whole rest of the text, so a run of them was
-    quadratic."""
+    quadratic. With a `budget` (a one-item list of characters), an expandable
+    here-string is read with its `$( )` as code: a here-string inside one has a
+    terminator of its own, which is not the end of the outer one."""
     if _last_terminators(text)[0 if quote == "'" else 1] < body_start:
         return None
-    found = text.find("\n" + quote + "@", body_start)
-    return None if found == -1 else found + 3
+    terminator = "\n" + quote + "@"
+    found = text.find(terminator, body_start)
+    if found == -1:
+        return None
+    if quote == '"' and budget is not None and depth < _MAX_HERE_NEST:
+        i = body_start
+        while budget[0] > 0:
+            sub = text.find("$(", i, found)
+            if sub == -1:
+                break
+            after = _subexpression_end(text, sub + 2, budget, depth)
+            if after is None:
+                break
+            i = after
+            if after > found:                   # it held the terminator found so far
+                again = text.find(terminator, after)
+                if again == -1:
+                    break
+                found = again
+    return found + 3
 
 
 def here_strings(text: str) -> list[tuple[int, int]]:
@@ -102,10 +159,72 @@ def match_here(text: str, start: int) -> tuple[str, str, int] | None:
     return m.group("q"), text[m.end():stop], end
 
 
+# Characters one scan of a text may read looking for the ends of nested here-strings.
+_NEST_BUDGET = 1_000_000
+_STRING_STOP_RE = re.compile(r'[`"$]')
+_SUBEXPR_STOP_RE = re.compile(r"""['"()]""")
+
+
+def nested_end(text: str, start: int) -> int:
+    """Just past the double-quoted literal whose quote is at `start`, reading a
+    `$( )` inside it as code. PowerShell lets that code hold strings of its own,
+    `"a $($x -join "`r`n") b"`, which PlagScan.literal_end ends at the inner quote,
+    leaving the inner string's text to be read as code. Where the literal has no
+    `$(` this is literal_end; one that never closes is read the simple way."""
+    n = len(text)
+    stack = ["s"]               # "s": inside an expandable string, "c": inside a $( ) of one
+    depth = []                  # open parentheses of each "c" frame
+    i = start + 1
+    while i < n:
+        if stack[-1] == "s":
+            m = _STRING_STOP_RE.search(text, i)
+            if m is None:
+                break
+            i, c = m.start(), m.group()
+            if c == "`":
+                i += 2 if i + 1 < n else 1
+            elif c == '"':
+                if i + 1 < n and text[i + 1] == '"':
+                    i += 2
+                    continue
+                i += 1
+                stack.pop()
+                if not stack:
+                    return i
+            elif i + 1 < n and text[i + 1] == "(":
+                stack.append("c")
+                depth.append(1)
+                i += 2
+            else:
+                i += 1
+            continue
+        m = _SUBEXPR_STOP_RE.search(text, i)
+        if m is None:
+            break
+        i, c = m.start(), m.group()
+        if c == "'":
+            i = PlagScan.literal_end(text, i)
+        elif c == '"':
+            stack.append("s")
+            i += 1
+        elif c == "(":
+            depth[-1] += 1
+            i += 1
+        else:
+            depth[-1] -= 1
+            i += 1
+            if depth[-1] == 0:
+                stack.pop()
+                depth.pop()
+    return PlagScan.literal_end(text, start)
+
+
 def _ps_literals(text: str) -> list:
-    if "@'" not in text and '@"' not in text:
-        # No here-string can start: the literals are the ones every PowerShell
-        # pass already asked PlagDeobfus for, and it keeps them.
+    budget = [_NEST_BUDGET]
+    plain = "@'" not in text and '@"' not in text
+    if plain and "$(" not in text:
+        # No here-string can start and no `$( )` can nest a string: the literals
+        # are the ones every PowerShell pass already asked PlagDeobfus for.
         return [(start, end, "str") for start, end in PlagDeobfus._find_string_spans(text)]
     out, pos = [], 0
     while True:
@@ -113,15 +232,18 @@ def _ps_literals(text: str) -> list:
         if m is None:
             return out
         if m.group("head"):
-            end = here_end(text, m.end(), m.group("q"))
+            end = here_end(text, m.end(), m.group("q"), budget)
             if end is None:
                 pos = m.start() + 1         # not a here-string: its quote starts an ordinary literal
                 continue
             out.append((m.start(), end, "here"))
             pos = end
             continue
-        out.append((m.start(), m.end(), "str"))
-        pos = m.end()
+        start, end = m.start(), m.end()
+        if text[start] == '"' and "$(" in text[start:end]:
+            end = max(end, nested_end(text, start))
+        out.append((start, end, "str"))
+        pos = end
 
 
 @lru_cache(maxsize=4)
@@ -163,6 +285,13 @@ def skeleton(text: str, fam: str) -> str:
         last = hi
     pieces.append(text[last:])
     return "".join(pieces)
+
+
+def ps_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """(start, end) of every ordinary PowerShell literal of `text`, a double-quoted
+    one taken whole with the strings its `$( )` holds. What PlagDeobfus._find_string_spans
+    gives, except there; here-strings are left out."""
+    return tuple((s, e) for s, e, k in scan(text, PS).literals if k == "str")
 
 
 def literal_at(found: Scan, text: str) -> dict:
