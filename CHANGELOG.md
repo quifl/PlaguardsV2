@@ -3,6 +3,65 @@
 What changed in PlaguardsV2, newest first. Dates are when the change reached
 this repository.
 
+## Unreleased: Review round 4
+
+### Security
+
+- **The dashboard listens on this computer only, unless you say otherwise.**
+  The installers, `gunicorn.conf.py` and the Docker image bound it to every
+  network interface and it asked nobody for anything, so anyone on the network
+  could read the stored samples, clear the history, change the keys and spend
+  API quota. It now listens on `127.0.0.1:8000`, and `docker-compose.yml`
+  publishes the port on `127.0.0.1` only. To serve it further, set
+  `PLAGUARDSV2_BIND` and `PLAGUARDSV2_ACCESS_TOKEN` (16 characters or more):
+  the server refuses to start beyond this computer without a token, every page
+  then asks for it, and five wrong tries a minute are allowed. A plain
+  `docker run` needs `-p 127.0.0.1:8000:8000 -e PLAGUARDSV2_PUBLISHED_ON_LOOPBACK=1`,
+  or a token.
+- **Another website can no longer drive the dashboard through your browser.**
+  A cross-origin `POST /settings` used to clear the history. Every request that
+  changes something now carries a token tied to the session, a request that
+  says it came from another site or origin is refused, and a `Host` header the
+  server was not given is refused (DNS rebinding). `GET /example` is a POST.
+  If a form says its token is missing or has expired, reload the page.
+- **CyberChef runs on its own origin.** It needs `unsafe-eval`, and on the
+  dashboard's origin a script inside it could read the dashboard and post to
+  its forms. It is served on `127.0.0.1` and the dashboard on `localhost`; the
+  browser keeps them apart, and each redirects the other's paths. Under any
+  other host name CyberChef is not offered.
+- **Uploads are cut off at the limit.** The body used to be read whole before
+  any check. It is now stopped at the submission limit, a file is read up to
+  its own limit plus one byte, and the 413 page names the limits. A pasted
+  script may be as large as the page says (5 MB); above 500 kB it used to fail
+  with a bare error.
+- **The GeoIP path setting opens local files only.** A UNC path made the
+  service account authenticate to another host, and `C:\` walked the whole disk.
+  Remote and device paths are refused; the search is two folders deep and
+  capped; an archive is extracted at most 500 MB and 16 members, and only
+  `.mmdb` files are kept.
+- **Strict headers, and nothing is loaded from another site.** Bootstrap, its
+  icons and the fonts are bundled in `static/vendor/` (with their licences and
+  checksums), so the dashboard works offline. Pages send
+  `default-src 'self'; frame-ancestors 'none'; form-action 'self'`, `nosniff`,
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; inline scripts
+  and handlers moved into `app.js`.
+- **The session secret is random.** It was a constant in the source, and
+  `.env.example` shipped another. It is now generated on the first start and
+  kept in `data/secret.key`; the old placeholders are ignored. The cookie is
+  `SameSite=Strict`.
+- **Sample text is shown, not acted on.** A script could put terminal escape
+  sequences in a finding, and bidirectional or zero-width characters were
+  invisible in pages and reports. They are written out (`\x1b`, `<U+202E>`) by
+  the command line, the pages and the reports, and a finding flags them.
+- **Smaller fixes.** A triage request for a finding that does not exist, or that
+  belongs to another analysis, gets a 404; a note is limited to 2,000
+  characters, and a status change keeps it. A report page ignores stray query
+  arguments (`?analysis_id=2` gave a 500). The container runs as an
+  unprivileged user from a pinned base image and has a health check. SQLite
+  runs in WAL mode with `secure_delete`. Provider calls no longer follow
+  redirects with the key header. Charts stopped using pyplot's global state.
+  Opening a report no longer prints pypdf's "Annotation sizes differ".
+
 ## 2026-11-09: Review fixes
 
 A review of the layered engine turned up seven problems. All are fixed in the

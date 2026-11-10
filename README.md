@@ -63,7 +63,9 @@ cd PlaguardsV2
 
 The installer creates `.env` from `.env.example` if it is missing, uses Docker
 if a Docker daemon is running and a local virtual environment otherwise,
-starts the app, and opens `http://localhost:8000`.
+starts the app, and opens `http://localhost:8000`. The dashboard listens on
+this computer only; see [Who can reach the dashboard](#who-can-reach-the-dashboard)
+to change that.
 
 **3. Try it.** On the dashboard, click **Run the example script**. It analyzes
 the harmless demo script in `samples/` from start to finish, report included.
@@ -186,7 +188,7 @@ each recipe opens in CyberChef unchanged.
 
 | Page | What you do there |
 |---|---|
-| **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .txt .vbs .js .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
+| **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .txt .vbs .js .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission; a pasted script can be up to 5 MB, too). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
 | **Result** | The readable script (every layer under its own header, with a table of layers), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel and triage buttons on the right. Mark each finding Confirmed Threat, False Positive or Unknown, one at a time or all at once. Export the findings as PDF, Excel or CSV. |
 | **History** | Past analyses, newest first, with completion time, duration and status. A batch upload is one entry you can expand. Select rows to export a zip of PDFs, build one combined report, or delete them. How many analyses are kept is set in Settings. |
 | **Tutorial** | Every page explained, plus a guided tour of the app. |
@@ -263,6 +265,30 @@ for you). That section also explains how to get the databases free from
 [MaxMind](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data).
 Without them, ipinfo.io is used if you set `IPINFO_TOKEN`.
 
+### Who can reach the dashboard
+
+The dashboard listens on `127.0.0.1:8000`, so only programs on the computer
+that runs it can reach it. Nothing in it tells one visitor from another, and
+what it holds (stored samples, findings, your provider keys' effects) is yours,
+so listening anywhere else needs an access token.
+
+| Setting (env var or `.env`) | Default | What it does |
+|---|---|---|
+| `PLAGUARDSV2_BIND` | `127.0.0.1:8000` | Address and port to listen on. `0.0.0.0:8000` listens on every interface. The installers, `gunicorn.conf.py` and `wsgi.py` all read it. |
+| `PLAGUARDSV2_ACCESS_TOKEN` | none | 16 characters or more. Every page, except the sign-in page, asks for it once per browser session; five wrong tries a minute are allowed. **Required** when the bind is not loopback or `PLAGUARDSV2_ALLOWED_HOSTS` names anything but `localhost`, `127.0.0.1` or `[::1]`: the server refuses to start without it. |
+| `PLAGUARDSV2_ALLOWED_HOSTS` | none | Comma-separated host names, besides the loopback ones, that people type into the browser. A request with any other `Host` header gets a 400, which is what stops a web page from reaching the server under a name it controls. |
+
+Browsers only reach the dashboard under the names above. A request that says
+it came from another site or origin is refused, and every form carries a token
+tied to your session, so a page on another website cannot make your browser
+change anything here. If a form says its token is missing or has expired,
+reload the page. The session secret is generated on the first start and kept
+in `data/secret.key`.
+
+CyberChef answers on `127.0.0.1` and the dashboard on `localhost`, so the
+browser keeps them apart. Open the dashboard at `http://localhost:8000`; a
+request for it at `127.0.0.1` is sent there.
+
 ### Time limits
 
 The command line has none unless you pass `--time-budget`. The dashboard keeps
@@ -291,9 +317,13 @@ This downloads [GCHQ's CyberChef](https://github.com/gchq/CyberChef), checks
 it against the SHA-256 GitHub publishes, and installs it into
 `plaguardsv2/PlagWeb/cyberchef/`. Restart the app and the Result page gets a
 **CyberChef** button on every encoded run, opening CyberChef with the recipe
-already loaded. Your copy is served by PlaguardsV2 at `/cyberchef/`; the sample
-travels in the URL fragment, which browsers never send to a server, and the
-page cannot contact any other host. With Docker, run the fetch before
+already loaded. Your copy is served by PlaguardsV2 at `/cyberchef/` on its own
+address, `127.0.0.1`, so a script running inside CyberChef cannot reach the
+dashboard, which answers on `localhost`. The buttons appear when you use the
+dashboard on this computer at `localhost`; under any other host name there is
+no second name to give CyberChef, so it is not offered. The sample travels in
+the URL fragment, which browsers never send to a server, and the page cannot
+contact any other host. With Docker, run the fetch before
 `docker compose up --build`.
 
 ### Manual setup
@@ -303,6 +333,15 @@ page cannot contact any other host. With Docker, run the fetch before
 ```console
 cp .env.example .env
 docker compose up --build
+```
+
+The compose file publishes the port on `127.0.0.1` only. The container runs as
+an unprivileged user (uid 10001); on Linux, when `./data` already exists, give
+it to that user with `chown 10001 data`. With plain `docker run`, publish the
+port the same way and say so, or set a token:
+
+```console
+docker run -p 127.0.0.1:8000:8000 -e PLAGUARDSV2_PUBLISHED_ON_LOOPBACK=1 plaguardsv2
 ```
 
 **Local Python:**
@@ -324,6 +363,13 @@ flask --app plaguardsv2.PlagWeb run --debug
   **fully offline**.
 - The optional CyberChef is a local copy served by PlaguardsV2, never the
   public site.
+- The dashboard **listens on this computer only** unless you set an access
+  token, and its pages load nothing from another site: Bootstrap, its icons and
+  the fonts are bundled. Pages send a strict Content-Security-Policy.
+- Sample text is shown, not acted on. Terminal escape sequences in a script do
+  not reach your terminal, and bidirectional or zero-width characters are
+  written out (`<U+202E>`) in pages, reports and the command line, with a
+  finding that flags them.
 - Reports are an **aid to investigation, not a verdict.** Deobfuscation is
   best effort and the transform log shows exactly what was done; threat-intel
   results reflect the providers' data at the time of the lookup. Your triage
@@ -342,6 +388,19 @@ Start Docker and run the installer again if you want the container.
 
 **A finding says `not_checked`.** That provider has no API key. Add one in
 Settings.
+
+**A form says "The page's security token is missing or has expired."** The page
+was opened before the server restarted, or in another browser profile. Reload
+it and submit again.
+
+**The page says "Unknown host name".** The address in your browser is not one
+the server was given. Use `http://localhost:8000`, or add the name to
+`PLAGUARDSV2_ALLOWED_HOSTS` and set `PLAGUARDSV2_ACCESS_TOKEN`.
+
+**The server stops at start with "would be reachable beyond this computer
+without an access token".** `PLAGUARDSV2_BIND` or `PLAGUARDSV2_ALLOWED_HOSTS`
+lets other computers in. Set `PLAGUARDSV2_ACCESS_TOKEN`, or go back to the
+default bind.
 
 **The output says a limit was reached.** A stage was not opened because of a
 safety limit (depth, size or inflation ratio). The run notes name the limit.
@@ -370,7 +429,7 @@ plaguardsv2/
   PlagWeb/             the Flask dashboard
   PlagCLI.py           the command line
 plaguardsv2-cli.py     command-line entry point
-gunicorn.conf.py       gunicorn settings (the worker timeout)
+gunicorn.conf.py       gunicorn settings (the bind and the worker timeout)
 samples/               a harmless example script
 tools/
   fetch_cyberchef.py   installs the optional offline CyberChef
