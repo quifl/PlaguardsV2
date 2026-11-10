@@ -1157,3 +1157,7 @@ pre, code { max-width: 100%; }
 .gate .tool-card h2 { margin: 0 0 10px; font-size: 20px; }
 .gate .tool-card p { margin: 0 0 12px; }
 .gate .gate-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+
+/* "Run the example" changes what is stored, so it is a form button, not a link: it looks like its neighbours. */
+button.link-chip { font: inherit; font-size: 12.5px; cursor: pointer; }
+.pocolo-actions form { display: inline-flex; margin: 0; }

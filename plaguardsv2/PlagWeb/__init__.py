@@ -218,7 +218,7 @@ def create_app(db_path: str | None = None) -> Flask:
         )
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
-    @app.route("/example")
+    @app.route("/example", methods=["POST"])
     def run_example():
         """Analyze the bundled demo script so a new user can see a full
         result and report without having to find a sample first."""

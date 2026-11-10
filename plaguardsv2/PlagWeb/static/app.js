@@ -1,4 +1,10 @@
 document.addEventListener("DOMContentLoaded", () => {
+  // The page's CSRF token, for requests made with fetch (forms carry it as a hidden field).
+  const csrfToken = () => {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.content : "";
+  };
+
   // Analysis and PDF rendering are synchronous; show progress rather than
   // letting the page look frozen.
   const busy = document.getElementById("busyOverlay");
@@ -232,7 +238,7 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/triage-all`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
           body: JSON.stringify({ status }),
         });
         if (!resp.ok) throw new Error("request failed");
@@ -271,7 +277,7 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/finding/${findingId}/triage`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
             body: JSON.stringify({ status }),
           });
           if (!resp.ok) throw new Error("request failed");

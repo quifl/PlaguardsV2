@@ -8,6 +8,7 @@
   <p class="muted">No analyses yet. <a href="{{ url_for('index') }}">Run your first one</a>.</p>
 {% else %}
 <form id="bulkForm" method="post" data-busy-note="Rendering PDFs. Several analyses can take a moment.">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
   <div class="bulk-bar">
     <label class="check"><input type="checkbox" id="selectAll" /><span class="check-box"></span><span class="check-label">Select all</span></label>
     <span class="count" id="selectedCount">0 selected</span>

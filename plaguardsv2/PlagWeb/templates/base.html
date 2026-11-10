@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token() }}" />
   <title>{% block title %}PlaguardsV2{% endblock %}</title>
   <link rel="icon" href="{{ url_for('static', filename='assets/plaguard-logo.png') }}" />
   <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500&family=Raleway:wght@600;700&family=Poppins:wght@400;500&display=swap" rel="stylesheet">

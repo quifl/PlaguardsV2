@@ -8,6 +8,7 @@
   <p class="lede">All optional. A provider left blank is skipped and marked "not checked". Keys are stored in the local database on this machine and are only ever sent to their own provider, with each lookup.</p>
   <form method="post" action="{{ url_for('settings') }}" class="settings-form">
     <input type="hidden" name="form" value="keys" />
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     {% for p in providers %}
     {% set source = key_sources.get(p.id) %}
     <div class="settings-row">
@@ -34,6 +35,7 @@
   </form>
   <form id="removeKeyForm" method="post" action="{{ url_for('settings') }}">
     <input type="hidden" name="form" value="keys" />
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
   </form>
 </div>
 
@@ -48,6 +50,7 @@
   </ol>
   <form method="post" action="{{ url_for('settings') }}" class="settings-form">
     <input type="hidden" name="form" value="geoip" />
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     {% for kind, label, hint in [
         ("city", "City", "city, coordinates, country, continent, network"),
         ("country", "Country", "country and continent when City has no match"),
@@ -96,6 +99,7 @@
   <p class="lede">How much history to keep, and how reports are attributed and timestamped.</p>
   <form method="post" action="{{ url_for('settings') }}" class="settings-form">
     <input type="hidden" name="form" value="general" />
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
     <div class="settings-row">
       <label for="history_limit">Keep this many analyses</label>
       <div class="number-field">
@@ -136,6 +140,7 @@
     <form method="post" action="{{ url_for('settings') }}"
           onsubmit="return confirm('Delete all analysis history? This cannot be undone.');">
       <input type="hidden" name="form" value="clear_history" />
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
       <div class="settings-actions">
         <button type="submit" class="btn btn-danger" data-busy="Clearing history…"><i class="bi bi-trash"></i> Clear All History</button>
       </div>

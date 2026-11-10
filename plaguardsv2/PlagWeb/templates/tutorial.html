@@ -35,7 +35,10 @@
     starts the same tour.
     <div class="pocolo-actions">
       <a class="link-chip" href="#" data-start-tour="everything"><i class="bi bi-play-circle"></i> Tour everything</a>
-      <a class="link-chip" href="{{ url_for('run_example') }}" data-busy-link="Running the example…"><i class="bi bi-lightning-charge"></i> Run the example script</a>
+      <form method="post" action="{{ url_for('run_example') }}" data-busy="Running the example…">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <button type="submit" class="link-chip"><i class="bi bi-lightning-charge"></i> Run the example script</button>
+      </form>
     </div>
   </div>
 </div>
