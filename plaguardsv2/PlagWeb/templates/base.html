@@ -61,6 +61,12 @@
         <a href="{{ url_for('tutorial') }}" data-no-busy
            title="What this version adds"><i class="bi bi-stars"></i> v2, you're here</a>
       </div>
+      {% if access_token_required %}
+      <form method="post" action="{{ url_for('logout') }}" class="sidebar-signout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+        <button type="submit" class="btn btn-outline">Sign out</button>
+      </form>
+      {% endif %}
       <div class="sidebar-footnote">Static analysis only. Nothing you upload is ever executed.</div>
     </div>
   </header>

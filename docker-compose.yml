@@ -2,11 +2,17 @@ services:
   app:
     build: .
     container_name: plaguardsv2
+    # Published on this computer only. The container listens on every interface inside itself, which is
+    # why the host side of the mapping is pinned to 127.0.0.1: widening it exposes the dashboard to the
+    # network, and then PLAGUARDSV2_ACCESS_TOKEN must be set (the server refuses to start without it).
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - .env
     environment:
       PLAGUARDSV2_DB: /app/data/plaguardsv2.db
+      PLAGUARDSV2_BIND: 0.0.0.0:8000
+      # True because of the mapping above. If you widen that mapping, remove this line and set a token.
+      PLAGUARDSV2_PUBLISHED_ON_LOOPBACK: "1"
     volumes:
       - ./data:/app/data

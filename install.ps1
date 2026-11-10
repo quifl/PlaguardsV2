@@ -5,10 +5,28 @@
     falls back to a local Python virtual environment + waitress
     (pure-Python, Windows-friendly WSGI server) otherwise - including if
     Docker is installed but not running. Either way, ends with the
-    dashboard open in your browser at http://localhost:8000.
+    dashboard open in your browser at http://localhost:8000. It listens on
+    this computer only, unless PLAGUARDSV2_BIND and PLAGUARDSV2_ACCESS_TOKEN
+    say otherwise.
 #>
 
 Set-Location -Path $PSScriptRoot
+
+# Where the dashboard listens: PLAGUARDSV2_BIND from the environment or .env, else this computer only
+# (127.0.0.1:8000). Listening anywhere else needs PLAGUARDSV2_ACCESS_TOKEN too: the server refuses to
+# start without it.
+function Get-Setting {
+    param([string]$Name, [string]$Default)
+    $value = [Environment]::GetEnvironmentVariable($Name)
+    if (-not $value -and (Test-Path ".env")) {
+        $line = Select-String -Path ".env" -Pattern "^\s*$Name\s*=\s*(.+)$" | Select-Object -First 1
+        if ($line) { $value = $line.Matches[0].Groups[1].Value.Trim() }
+    }
+    if ($value) { return $value } else { return $Default }
+}
+$bind = Get-Setting "PLAGUARDSV2_BIND" "127.0.0.1:8000"
+$port = ($bind -split ":")[-1]
+$url = "http://localhost:$port"
 
 function Test-CommandExists {
     param([string]$Name)
@@ -34,10 +52,10 @@ function Start-LocalFallback {
         New-Item -ItemType Directory -Path "data" | Out-Null
     }
 
-    Write-Host "Starting PlaguardsV2 with waitress on http://localhost:8000 ..." -ForegroundColor Cyan
+    Write-Host "Starting PlaguardsV2 with waitress on $url ..." -ForegroundColor Cyan
     $outLog = Join-Path $PSScriptRoot "data\waitress.log"
     $errLog = Join-Path $PSScriptRoot "data\waitress.err.log"
-    Start-Process -FilePath $venvPython -ArgumentList "-m", "waitress", "--listen=0.0.0.0:8000", "wsgi:app" `
+    Start-Process -FilePath $venvPython -ArgumentList "-m", "waitress", "--listen=$bind", "wsgi:app" `
         -WorkingDirectory $PSScriptRoot -WindowStyle Minimized `
         -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     Start-Sleep -Seconds 3
@@ -55,6 +73,8 @@ if (Test-CommandExists "docker") {
 }
 
 if ($dockerReady) {
+    # The compose file publishes the container's port on 127.0.0.1:8000 only.
+    $url = "http://localhost:8000"
     Write-Host "Docker detected and running - building and starting PlaguardsV2 in a container..." -ForegroundColor Cyan
     docker compose up --build -d
     if ($LASTEXITCODE -ne 0) {
@@ -73,5 +93,5 @@ if ($dockerReady) {
     Start-LocalFallback
 }
 
-Start-Process "http://localhost:8000"
-Write-Host "PlaguardsV2 is running at http://localhost:8000" -ForegroundColor Green
+Start-Process $url
+Write-Host "PlaguardsV2 is running at $url" -ForegroundColor Green

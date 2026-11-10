@@ -1163,3 +1163,15 @@ button.link-chip { font: inherit; font-size: 12.5px; cursor: pointer; }
 .pocolo-actions form { display: inline-flex; margin: 0; }
 
 .fine-print { font-size: 12px; margin: 6px 0 0; }
+
+/* Sign-in form, and the sign-out button in the sidebar. */
+.gate-form label { display: block; margin: 12px 0 6px; font-size: 13.5px; }
+.gate-form input[type=password] {
+  width: 100%; box-sizing: border-box;
+  background: var(--panel-alt); border: 1px solid var(--border); color: var(--text);
+  border-radius: 8px; padding: 9px 12px; font-size: 14px;
+}
+.gate-form input:focus-visible, .sidebar-signout .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.gate .flash { margin: 0 0 12px; }
+.sidebar-signout { margin: 0 0 10px; }
+.sidebar-signout .btn { width: 100%; padding: 6px 12px; font-size: 13px; }

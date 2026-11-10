@@ -10,10 +10,12 @@ import hmac
 import ipaddress
 import os
 import secrets
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, render_template, request, session, url_for
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
 
 from ..GuardModules import PlagBatch, PlagStore
 
@@ -38,6 +40,70 @@ PAGE_CSP = "; ".join((
 ))
 PDF_CSP = "frame-ancestors 'self'"
 
+DEFAULT_BIND = "127.0.0.1:8000"
+MIN_TOKEN_CHARS = 16
+LOGIN_ATTEMPTS, LOGIN_WINDOW_SECONDS = 5, 60
+# Reachable without signing in: the sign-in page itself, the files it needs, and the health check.
+OPEN_ENDPOINTS = frozenset({"login", "static", "health"})
+
+
+@dataclass(frozen=True)
+class Access:
+    """Where this server listens and who may use it, as the environment says."""
+    bind_host: str
+    bind_port: int
+    token: str
+    # The container's bind is 0.0.0.0 inside it; the compose file publishes that port on loopback only.
+    published_on_loopback: bool
+
+
+def parse_bind(value: str | None) -> tuple[str, int]:
+    """`host:port`, `[::1]:8000` or a bare host, with 127.0.0.1:8000 when nothing is set."""
+    text = (value or "").strip() or DEFAULT_BIND
+    if text.startswith("["):
+        end = text.find("]")
+        host, rest = text[:end + 1], text[end + 1:]
+        port = rest[1:] if rest.startswith(":") else "8000"
+    elif text.count(":") == 1:
+        host, port = text.split(":")
+    else:
+        host, port = text, "8000"
+    try:
+        return host, int(port)
+    except ValueError:
+        return host, 8000
+
+
+def access_from_env(env=None) -> Access:
+    env = os.environ if env is None else env
+    host, port = parse_bind(env.get("PLAGUARDSV2_BIND"))
+    return Access(host, port, (env.get("PLAGUARDSV2_ACCESS_TOKEN") or "").strip(),
+                  (env.get("PLAGUARDSV2_PUBLISHED_ON_LOOPBACK") or "") == "1")
+
+
+def check_exposure(access: Access, extra_hosts: frozenset) -> None:
+    """Refuse to start a server that is reachable beyond this computer without a token.
+
+    Nothing in the dashboard distinguishes one visitor from another, and what it holds (samples,
+    findings, the provider keys' effects) is the analyst's. Beyond loopback, a token is the rule.
+    """
+    if access.token and len(access.token) < MIN_TOKEN_CHARS:
+        raise RuntimeError(f"PLAGUARDSV2_ACCESS_TOKEN is shorter than {MIN_TOKEN_CHARS} characters.")
+    wide_bind = not is_loopback(access.bind_host) and not access.published_on_loopback
+    wide_hosts = any(not is_loopback(host) for host in extra_hosts)
+    if (wide_bind or wide_hosts) and not access.token:
+        raise RuntimeError(
+            "PlaguardsV2 would be reachable beyond this computer without an access token. Set "
+            "PLAGUARDSV2_ACCESS_TOKEN (16 characters or more), or listen on 127.0.0.1 "
+            "(PLAGUARDSV2_BIND, the default) and remove non-loopback names from PLAGUARDSV2_ALLOWED_HOSTS.")
+
+
+def _safe_next(value: str | None) -> str:
+    """Where to go after signing in: a path on this server, never another site."""
+    if value and value.startswith("/") and not value.startswith(("//", "/\\")):
+        return value
+    return "/"
+
 
 def host_name(value: str) -> str:
     """The host of a Host header or a list entry, lowercased and without its port: `[::1]:8000` is `[::1]`."""
@@ -49,7 +115,9 @@ def host_name(value: str) -> str:
 
 
 def is_loopback(name: str) -> bool:
-    name = host_name(name)
+    text = (name or "").strip().lower()
+    # A bare IPv6 address (`::1`) has colons of its own and no port to cut off.
+    name = text if text.count(":") > 1 and not text.startswith("[") else host_name(text)
     if name in LOOPBACK_NAMES:
         return True
     try:
@@ -172,7 +240,11 @@ def init_app(app: Flask, db_path: str | None) -> None:
     app.config["MAX_FORM_MEMORY_SIZE"] = PlagBatch.MAX_ENTRY_BYTES + REQUEST_SLACK_BYTES
     app.register_error_handler(413, _too_large)
 
+    access = access_from_env()
     extra_hosts = allowed_hosts()
+    check_exposure(access, extra_hosts)
+    app.extensions["plaguards_access"] = access
+    attempts: dict[str, list[float]] = {}
 
     @app.before_request
     def guard():
@@ -183,6 +255,11 @@ def init_app(app: Flask, db_path: str | None) -> None:
             return refuse(400, "Unknown host name",
                           "This server answers only to the names it was configured with, and the request used another.",
                           "To serve another name, add it to PLAGUARDSV2_ALLOWED_HOSTS and set PLAGUARDSV2_ACCESS_TOKEN.")
+        if access.token and request.endpoint not in OPEN_ENDPOINTS and not session.get("authed"):
+            if request.method in ("GET", "HEAD"):
+                return redirect(url_for("login", next=request.full_path.rstrip("?")))
+            return refuse(401, "Sign in first",
+                          "This server needs its access token before it accepts this request.", "Sign in, then try again.")
         if request.method in UNSAFE_METHODS:
             problem = csrf_problem()
             if problem:
@@ -190,6 +267,35 @@ def init_app(app: Flask, db_path: str | None) -> None:
         return None
 
     app.add_template_global(csrf_token, "csrf_token")
+    app.context_processor(lambda: {"access_token_required": bool(access.token)})
+
+    def login():
+        if not access.token:
+            return redirect(url_for("index"))
+        target = _safe_next(request.values.get("next"))
+        if request.method == "POST":
+            who = request.remote_addr or ""
+            now = time.monotonic()
+            recent = [stamp for stamp in attempts.get(who, []) if now - stamp < LOGIN_WINDOW_SECONDS]
+            if len(recent) >= LOGIN_ATTEMPTS:
+                attempts[who] = recent
+                return refuse(429, "Too many attempts",
+                              f"There were {LOGIN_ATTEMPTS} wrong tokens in the last minute.", "Wait a minute and try again.")
+            if hmac.compare_digest(request.form.get("token", "").encode("utf-8"), access.token.encode("utf-8")):
+                attempts.pop(who, None)
+                session.clear()                    # a new session: nothing from before signing in carries over
+                session["authed"] = True
+                return redirect(target)
+            attempts[who] = [*recent, now]
+            return render_template("login.html", error="That is not the access token.", next=target), 401
+        return render_template("login.html", error="", next=target)
+
+    def logout():
+        session.clear()
+        return redirect(url_for("login"))
+
+    app.add_url_rule("/login", "login", login, methods=["GET", "POST"])
+    app.add_url_rule("/logout", "logout", logout, methods=["POST"])
 
     @app.after_request
     def secure_headers(response):

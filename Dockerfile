@@ -16,7 +16,13 @@ RUN useradd --system --uid 10001 --home-dir /app plaguards \
     && chown -R plaguards /app/data
 USER plaguards
 
+# Inside the container the server listens on every interface, as a container must. What decides who can
+# reach it is how the port is published: docker-compose.yml publishes it on 127.0.0.1 only and says so
+# (PLAGUARDSV2_PUBLISHED_ON_LOOPBACK). For `docker run`, publish with -p 127.0.0.1:8000:8000 and pass
+# -e PLAGUARDSV2_PUBLISHED_ON_LOOPBACK=1, or set PLAGUARDSV2_ACCESS_TOKEN: without one of the two the
+# server refuses to start.
 ENV PLAGUARDSV2_DB=/app/data/plaguardsv2.db \
+    PLAGUARDSV2_BIND=0.0.0.0:8000 \
     MPLCONFIGDIR=/tmp/matplotlib
 VOLUME ["/app/data"]
 EXPOSE 8000
@@ -25,5 +31,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --start-period=20s --retries=3 \
   CMD python -c "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"
 
-# The worker timeout comes from gunicorn.conf.py (PLAGUARDSV2_WORKER_TIMEOUT, default 300 s).
-CMD ["gunicorn", "-b", "0.0.0.0:8000", "-w", "2", "wsgi:app"]
+# The bind (PLAGUARDSV2_BIND) and the worker timeout (PLAGUARDSV2_WORKER_TIMEOUT, default 300 s) come
+# from gunicorn.conf.py.
+CMD ["gunicorn", "-w", "2", "wsgi:app"]

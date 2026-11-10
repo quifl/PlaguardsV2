@@ -1,0 +1,14 @@
+{% extends "gate.html" %}
+{% block title %}Sign in - PlaguardsV2{% endblock %}
+{% block card %}
+<h2>Access token required</h2>
+<p>This server was started with an access token. Enter it to continue.</p>
+{% if error %}<p class="flash flash-error" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="{{ url_for('login', next=next) }}" class="gate-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+  <label for="token">Access token</label>
+  <input type="password" id="token" name="token" autocomplete="current-password" required autofocus />
+  <div class="gate-actions"><button type="submit" class="btn btn-custom">Sign in</button></div>
+</form>
+<p class="muted">The token is the value of PLAGUARDSV2_ACCESS_TOKEN where the server runs.</p>
+{% endblock %}
