@@ -2,7 +2,6 @@
 GuardModules pipeline."""
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from pathlib import Path
 
@@ -10,7 +9,7 @@ from flask import Flask, Response, flash, g, jsonify, redirect, render_template,
 
 from ..GuardModules import PlagBatch, PlagConfig, PlagEngine, PlagFilter, PlagGrep, PlagIntel, PlagReport
 from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagStore, PlagTable
-from . import cyberchef
+from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
 
@@ -47,8 +46,8 @@ def _encoded_runs(text: str) -> list[dict]:
 
 def create_app(db_path: str | None = None) -> Flask:
     app = Flask(__name__)
-    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-only-change-me")
     app.config["DB_PATH"] = db_path
+    security.init_app(app, db_path)
     cyberchef.register(app)
 
     @app.errorhandler(404)
