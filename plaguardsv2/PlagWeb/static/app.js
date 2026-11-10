@@ -1,3 +1,26 @@
+// The values the page used to set from an inline script now arrive as data attributes.
+window.POCOLO_SRC = document.body.dataset.pocoloSrc || "";
+window.LATEST_ANALYSIS_ID = document.body.dataset.latestAnalysisId ? Number(document.body.dataset.latestAnalysisId) : null;
+const analysisMeta = document.getElementById("analysisMeta");
+window.ANALYSIS_ID = analysisMeta ? analysisMeta.dataset.analysisId : null;
+
+// A control that asks before it acts carries data-confirm instead of an inline handler. Capture phase,
+// so a refusal stops the click or the submit before any other listener (the busy overlay) sees it.
+document.addEventListener("click", (e) => {
+  const control = e.target.closest("[data-confirm]:not(form)");
+  if (control && !window.confirm(control.dataset.confirm)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest("form[data-confirm]");
+  if (form && !window.confirm(form.dataset.confirm)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
 document.addEventListener("DOMContentLoaded", () => {
   // The page's CSRF token, for requests made with fetch (forms carry it as a hidden field).
   const csrfToken = () => {

@@ -72,7 +72,7 @@
     {% if layer_rows %}
     <details class="pass-log-details" id="layers" open>
       <summary>{{ layer_rows|length|plural("layer") }} in this input</summary>
-      <p class="muted" style="font-size:12px;margin:6px 0 0;">
+      <p class="muted fine-print">
         Each stage handed to another interpreter, or decoded into script, was read as its
         own layer with the passes for its language. Layer 1 is the submitted input; the
         script above shows every layer under its own header.
@@ -100,7 +100,7 @@
     {% if resolved_display %}
     <details class="pass-log-details" open>
       <summary>{{ resolved_display|length|plural("variable value") }} statically resolved</summary>
-      <p class="muted" style="font-size:12px;margin:6px 0 0;">
+      <p class="muted fine-print">
         Reconstructed by folding literals through concatenation, encoding and string
         operations. Nothing was executed to obtain these. Indicators are defanged.
       </p>
@@ -239,5 +239,5 @@
   </section>
 </div>
 
-<script>window.ANALYSIS_ID = {{ analysis.id }};</script>
+<div id="analysisMeta" data-analysis-id="{{ analysis.id }}" hidden></div>
 {% endblock %}

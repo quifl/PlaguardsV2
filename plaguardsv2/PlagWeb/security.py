@@ -26,6 +26,18 @@ REQUEST_SLACK_BYTES = 128 * 1024
 LOOPBACK_NAMES = frozenset({"127.0.0.1", "localhost", "[::1]", "::1"})
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
+# What a dashboard page may load and do: its own files and data: images, and nothing inline, no framing,
+# no form that posts elsewhere. The PDF a report page frames may be framed by that page only.
+PAGE_CSP = "; ".join((
+    "default-src 'self'",
+    "img-src 'self' data:",
+    "object-src 'self'",
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+))
+PDF_CSP = "frame-ancestors 'self'"
+
 
 def host_name(value: str) -> str:
     """The host of a Host header or a list entry, lowercased and without its port: `[::1]:8000` is `[::1]`."""
@@ -178,3 +190,19 @@ def init_app(app: Flask, db_path: str | None) -> None:
         return None
 
     app.add_template_global(csrf_token, "csrf_token")
+
+    @app.after_request
+    def secure_headers(response):
+        # setdefault: a route that sets its own (the offline CyberChef needs a looser policy) keeps it.
+        headers = response.headers
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("Referrer-Policy", "no-referrer")
+        headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        if response.mimetype == "text/html":
+            headers.setdefault("Content-Security-Policy", PAGE_CSP)
+        elif response.mimetype == "application/pdf":
+            headers.setdefault("Content-Security-Policy", PDF_CSP)
+        # Analyses, reports and exports are the analyst's, not a cache's.
+        if request.endpoint != "static":
+            headers.setdefault("Cache-Control", "no-store")
+        return response

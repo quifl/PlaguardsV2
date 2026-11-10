@@ -22,7 +22,7 @@
         {# Its own form: pressing Enter in a key field must submit Save, never Remove. #}
         <button type="submit" form="removeKeyForm" name="remove_key" value="{{ p.id }}" class="key-remove"
                 title="Forget the key saved here" data-busy="Removing the key…"
-                onclick="return confirm('Remove the saved {{ p.label }} key?');">Remove</button>
+                data-confirm="Remove the saved {{ p.label }} key?">Remove</button>
         {% elif source == "env" %}Set in .env
         {% else %}Not set{% endif %}
       </span>
@@ -138,7 +138,7 @@
   <div class="danger-zone">
     <p>Permanently deletes every stored analysis, finding and triage decision. API keys and general settings are kept.</p>
     <form method="post" action="{{ url_for('settings') }}"
-          onsubmit="return confirm('Delete all analysis history? This cannot be undone.');">
+          data-confirm="Delete all analysis history? This cannot be undone.">
       <input type="hidden" name="form" value="clear_history" />
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
       <div class="settings-actions">
