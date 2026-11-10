@@ -34,20 +34,32 @@ def is_extended() -> bool:
     return _EXTENDED.get()
 
 
-# How much expression text the layered pipeline lets the evaluator read while it
-# reads one layer, beyond what the layer's own size justifies: a thousand nested
-# groups that cannot be folded would otherwise each be read whole, which is
-# quadratic. Counted in characters handed to evaluate(); None outside a layered
-# run, so the legacy pipeline reads whatever it is given, as it always did.
+# What the layered pipeline lets the evaluator handle while it reads one layer, beyond
+# what the layer's own size justifies. Two budgets, both None outside a layered run, so
+# the legacy pipeline reads whatever it is given, as it always did:
+# - the expression text handed to evaluate(): a thousand nested groups that cannot be
+#   folded would otherwise each be read whole, which is quadratic;
+# - the long strings it returns: a chain of assignments that each append to the one
+#   before holds a value per line that grows with the line, so the text a layer
+#   comes to is quadratic in its length.
 WORK_BASE = 1_000_000
 WORK_PER_CHAR = 3
+GROWTH_BASE = 128_000
+GROWTH_PER_CHAR = 2
+GROWTH_MIN_VALUE = 1024         # a shorter value is not growth worth counting
 _WORK = contextvars.ContextVar("plaguards_eval_work", default=None)
+
+
+def budget_spent() -> bool:
+    """Has the layer being read used up a budget: from here on evaluate() answers UNKNOWN."""
+    work = _WORK.get()
+    return work is not None and (work[0] < 0 or work[1] < 0)
 
 
 @contextlib.contextmanager
 def work_budget(size: int):
-    """Scope a budget for a layer of `size` characters."""
-    token = _WORK.set([WORK_BASE + WORK_PER_CHAR * size])
+    """Scope the budgets for a layer of `size` characters."""
+    token = _WORK.set([WORK_BASE + WORK_PER_CHAR * size, GROWTH_BASE + GROWTH_PER_CHAR * size])
     try:
         yield
     finally:
@@ -1206,7 +1218,7 @@ def evaluate(expression: str, variables: dict):
     work = _WORK.get()
     if work is not None:
         work[0] -= len(expression)
-        if work[0] < 0:
+        if work[0] < 0 or work[1] < 0:
             return UNKNOWN          # the layer's budget is spent: nothing more is folded
     tokens = tokenize(expression)
     if tokens is None:
@@ -1216,4 +1228,6 @@ def evaluate(expression: str, variables: dict):
         value = parser.parse_expression()
     except Exception:
         return UNKNOWN
+    if work is not None and isinstance(value, str) and len(value) >= GROWTH_MIN_VALUE:
+        work[1] -= len(value)
     return value

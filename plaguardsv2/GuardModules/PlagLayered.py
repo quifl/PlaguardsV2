@@ -34,6 +34,7 @@ _TYPE_GATED = {Kind.FOLD, Kind.RESOLVE}
 # What a pass may do to string literals unless it says otherwise (Pass.literals):
 # a fold consumes whole literals, a normaliser keeps every literal's value, a
 # decoder rewrites literals by design.
+_ECHO_MIN_CHARS, _ECHO_RATIO, _MAX_ECHO_LAYERS = 4096, 0.95, 2
 _LITERAL_POLICY = {Kind.FOLD: "fold", Kind.RESOLVE: "fold", Kind.NORMALIZE: "value"}
 _PROGRESS_KINDS = {Kind.DECODE, Kind.HANDOFF, Kind.EXTRACT}
 # The complexity rule judges rounds of pure folding only: expansion, decoding
@@ -255,6 +256,7 @@ class _Run:
         self.artifacts: list[Artifact] = []
         self.queue: list[Artifact] = []
         self.by_hash: dict[str, int] = {}
+        self.echoes: dict[int, int] = {}      # layer id -> how many near-copies of their parents lead to it
         self.transforms: list[TransformRecord] = []
         self.logs: dict[int, list[str]] = {}
         self.limits_hit: list[dict] = []
@@ -441,6 +443,11 @@ class _Run:
                 self._limit("cycle", art, f"round {round_no} reproduced an earlier state")
                 break
             seen.add(digest)
+            if PlagEval.budget_spent():
+                # Nothing more is folded from here on; more rounds would only re-read the text.
+                self._limit("eval_budget", art, f"stopped after round {round_no}: the layer used up the text "
+                                                f"the evaluator may handle for it")
+                break
         else:
             art.converged = False
             if self.legacy:
@@ -585,6 +592,16 @@ class _Run:
         if self.decoded_total + size > self.limits.max_decoded_bytes_total:
             self._limit("max_decoded_bytes_total", parent, "stage not opened: decoded-size budget spent")
             return None
+        # A long layer that is nearly all of its parent, again and again (`cmd /c cmd /c ...`),
+        # is the same text read once per level: only a few such levels are opened.
+        echo = 0
+        if (isinstance(content, str) and isinstance(parent.content, str) and len(parent.content) > _ECHO_MIN_CHARS
+                and len(content) >= _ECHO_RATIO * len(parent.content)):
+            echo = self.echoes.get(parent.id, 0) + 1
+            if echo > _MAX_ECHO_LAYERS:
+                self._limit("max_echo_layers", parent, "a stage that is nearly all of its parent, "
+                                                       f"{_MAX_ECHO_LAYERS} levels deep already, was not opened")
+                return None
         digest = sha256(content)
         ancestor: Artifact | None = parent
         while ancestor is not None:
@@ -603,6 +620,7 @@ class _Run:
             inherit=dict(spec.inherit or {}),
         )
         self.decoded_total += size
+        self.echoes[child.id] = echo
         self._add(child)
         return child.id
 

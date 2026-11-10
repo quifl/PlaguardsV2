@@ -37,6 +37,12 @@ from .PlagPassApi import Kind, Pass, PassResult, Record
 MAX_VALUE_LEN = 32_767     # cmd.exe's limit for one variable
 MAX_LINE_LEN = 8_191       # cmd.exe's limit for one command line after expansion
 MAX_LINES = 20_000         # lines with something on them; blank padding does not count
+# Characters of expanded command lines one parse produces: this many, and a few times
+# the size of the script. A script that sets each variable from the one before has a
+# value, and so a line, that grows with every line; once the budget is spent the rest
+# are left as written, like a line over MAX_LINE_LEN.
+EXPANDED_BASE = 1_000_000
+EXPANDED_PER_CHAR = 4
 MAX_CALL_DEPTH = 32
 MAX_STAGES_PER_COMMAND = 16
 MAX_FOR_ITEMS = 256
@@ -73,6 +79,8 @@ class _State:
     defaults: set = field(default_factory=set)
     loose: int = 0
     capped: int = 0
+    expanded: int = 0
+    budget: int = EXPANDED_BASE
     notes: list = field(default_factory=list)
     stages: list = field(default_factory=list)
 
@@ -94,13 +102,15 @@ class _State:
         they were when the block began."""
         if snapshot is None:
             return self
-        return _State(variables=snapshot, unknown=set(self.unknown), command_line=self.command_line)
+        return _State(variables=snapshot, unknown=set(self.unknown), command_line=self.command_line,
+                      expanded=self.expanded, budget=self.budget)
 
     def absorb(self, other: "_State") -> None:
         if other is not self:
             self.undefined += other.undefined
             self.loose += other.loose
             self.capped += other.capped
+            self.expanded = max(self.expanded, other.expanded)
             self.defaults |= other.defaults
 
 
@@ -173,6 +183,9 @@ def expand_reference(body: str, state: _State) -> str | None:
 def percent_expand(line: str, state: _State) -> str:
     """Phase 1. A line that would exceed cmd.exe's length limit is an error in
     cmd.exe; it is left as written here."""
+    if state.expanded > state.budget:
+        state.capped += 1
+        return line
     out: list[str] = []
     size = 0
     i, n = 0, len(line)
@@ -210,7 +223,9 @@ def percent_expand(line: str, state: _State) -> str:
         if size > MAX_LINE_LEN and size > len(line):
             state.capped += 1
             return line
-    return "".join(out)
+    expanded = "".join(out)
+    state.expanded += len(expanded)
+    return expanded
 
 
 def _tail(piece: str, quoted: bool) -> tuple[bool, bool]:
@@ -797,7 +812,7 @@ class _Loop:
 
 class _Parser:
     def __init__(self, text: str, inherit: dict | None):
-        self.state = _State()
+        self.state = _State(budget=EXPANDED_BASE + EXPANDED_PER_CHAR * len(text))
         if inherit:
             self.state.variables.update(inherit.get("variables") or {})
             self.state.unknown.update(inherit.get("unknown") or ())
@@ -1044,6 +1059,9 @@ class _Parser:
 
 def delayed_expand(line: str, state: _State) -> str:
     """Phase 5, for a command that contains `!` with delayed expansion on."""
+    if state.expanded > state.budget:
+        state.capped += 1
+        return line
     out: list[str] = []
     i, n = 0, len(line)
     while i < n:

@@ -255,6 +255,51 @@ def decode_encodings(text: str):
     return text, hits > 0, f"{hits} value(s)" if hits else ""
 
 
+_QUOTE_RE = re.compile(r"['\"]")
+_STEP_RE = {"'": re.compile(r"[\\']"), '"': re.compile(r'[\\"]')}
+
+
+def _terminated(line: str, start: int, quote: str, doomed: set) -> int:
+    """The index past the literal that opens at `start`, or -1: what `_LITERAL` matches
+    there. A backslash takes the character after it; a scan that finds no closing quote
+    leaves its backslashes in `doomed`, so a later quote reaching one fails at once."""
+    step, n, j, path = _STEP_RE[quote], len(line), start + 1, []
+    while True:
+        m = step.search(line, j)
+        if m is None or m.start() in doomed:
+            break
+        k = m.start()
+        if line[k] == quote:
+            return k + 1
+        path.append(k)
+        if k + 1 >= n:
+            break
+        j = k + 2
+    doomed.update(path)
+    return -1
+
+
+def _split_literals(line: str) -> list[str]:
+    """`re.split(f"({_LITERAL})", line)`: code, literal, code, ... The regular expression
+    reads a run of `\\'` from every quote to the end of the line, which is quadratic."""
+    out, pos, last = [], 0, 0
+    doomed: dict[str, set] = {"'": set(), '"': set()}
+    while True:
+        m = _QUOTE_RE.search(line, pos)
+        if m is None:
+            break
+        quote = m.group()
+        end = _terminated(line, m.start(), quote, doomed[quote])
+        if end == -1:
+            pos = m.start() + 1
+            continue
+        out.append(line[last:m.start()])
+        out.append(line[m.start():end])
+        last = pos = end
+    out.append(line[last:])
+    return out
+
+
 def track_variables(text: str):
     """Substitute variables whose value is a known literal.
 
@@ -289,7 +334,7 @@ def track_variables(text: str):
 
         # Only outside string literals, so a name mentioned in a message is
         # left as prose.
-        pieces = re.split(f"({_LITERAL})", line)
+        pieces = _split_literals(line)
         for i in range(0, len(pieces), 2):
             pieces[i] = _USE_RE.sub(swap, pieces[i])
         out.append("".join(pieces))

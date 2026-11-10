@@ -12,7 +12,8 @@ import sqlite3
 import time
 from itertools import accumulate
 
-from . import PlagConfig, PlagDeobfus, PlagEncode, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagRouter, PlagTrace
+from . import (PlagConfig, PlagDeobfus, PlagEncode, PlagEval, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagRouter,
+               PlagTrace)
 from . import PlagStore
 from .PlagArtifact import DEFAULT_LIMITS, Lang
 
@@ -105,7 +106,8 @@ def extract(deob, layered=None) -> Extracted:
         if isinstance(art.content, bytes):
             continue
         inherited = states.get(art.id)
-        traced = PlagTrace.trace(art.final, inherited)
+        with PlagEval.work_budget(len(art.final)):
+            traced = PlagTrace.trace(art.final, inherited)
         if inherited:
             # The parent's values were scanned with the parent; keep what this layer made.
             traced.variables = {k: v for k, v in traced.variables.items() if inherited.get(k) != v}

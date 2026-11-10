@@ -184,15 +184,32 @@ def enrichment_text(result: TraceResult) -> str:
     from . import PlagEncode
 
     parts = []
+    # Looking for a stage in a value costs in proportion to its length. A script that
+    # appends to a variable on every line has thousands of values, each longer than the
+    # last, so the search has a budget, and skips a value made of a few characters
+    # repeated; a value is still always scanned as text.
+    budget = ENRICHMENT_DECODE_CHARS
     for name, value in result.variables.items():
         parts.append(f"{name} = {value}")
+        if budget <= 0 or len(set(str(value))) < MIN_PAYLOAD_SYMBOLS:
+            continue
+        budget -= len(str(value))
         payload = PlagEncode.decode_payload(str(value))
         if payload:
             parts.append(payload[1])
 
     for revealed in result.revealed_strings:
         parts.append(revealed)
+        if budget <= 0 or len(set(revealed)) < MIN_PAYLOAD_SYMBOLS:
+            continue
+        budget -= len(revealed)
         payload = PlagEncode.decode_payload(revealed)
         if payload:
             parts.append(payload[1])
     return "\n".join(parts)
+
+
+# Characters of variable values enrichment_text may search for encoded stages, and the
+# fewest different characters a value needs to be one.
+ENRICHMENT_DECODE_CHARS = 250_000
+MIN_PAYLOAD_SYMBOLS = 8
