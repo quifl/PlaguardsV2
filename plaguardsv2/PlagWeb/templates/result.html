@@ -46,12 +46,12 @@
     <details class="pass-log-details" open>
       <summary>{{ transforms|length|plural("deobfuscation transform") }} applied</summary>
       <ul>
-        {% for entry in transforms %}<li>{{ entry }}</li>{% endfor %}
+        {% for entry in transforms %}<li>{{ entry|visible }}</li>{% endfor %}
       </ul>
       {% if run_notes %}
       <p class="pass-log-notes-label">Notes</p>
       <ul class="pass-log-notes">
-        {% for entry in run_notes %}<li>{{ entry }}</li>{% endfor %}
+        {% for entry in run_notes %}<li>{{ entry|visible }}</li>{% endfor %}
       </ul>
       {% endif %}
     </details>
@@ -63,11 +63,11 @@
     {% endif %}
     {% if run_notes %}
     <ul class="pass-log-notes">
-      {% for entry in run_notes %}<li>{{ entry }}</li>{% endfor %}
+      {% for entry in run_notes %}<li>{{ entry|visible }}</li>{% endfor %}
     </ul>
     {% endif %}
     {% endif %}
-    <pre class="code-block">{{ analysis.deobfuscated }}</pre>
+    <pre class="code-block">{{ analysis.deobfuscated|visible }}</pre>
 
     {% if layer_rows %}
     <details class="pass-log-details" id="layers" open>
@@ -109,10 +109,10 @@
         {% for row in resolved_display %}
         <tr>
           <td class="varname mono">${{ row.name }}</td>
-          <td class="varval mono">{{ row.value }}
+          <td class="varval mono">{{ row.value|visible }}
             {% if row.decoded %}
             {# The resolved value is itself still a stage - show what it holds. #}
-            <span class="varval-decoded">decoded from {{ row.decoded_how }}: {{ row.decoded }}</span>
+            <span class="varval-decoded">decoded from {{ row.decoded_how }}: {{ row.decoded|visible }}</span>
             {% endif %}
           </td>
         </tr>
@@ -132,10 +132,10 @@
         <tr><th>Run</th><th>Recipe and result</th>{% if cyberchef %}<th class="chef-col"></th>{% endif %}</tr>
         {% for row in encoded_runs %}
         <tr>
-          <td class="varval mono" title="{{ row.length }} characters">{{ row.preview }}</td>
+          <td class="varval mono" title="{{ row.length }} characters">{{ row.preview|visible }}</td>
           <td class="varval">
             {% if row.label %}<span class="chef-recipe">{{ row.label }}</span>
-            <span class="varval-decoded mono">{{ row.output }}</span>
+            <span class="varval-decoded mono">{{ row.output|visible }}</span>
             {% else %}<span class="muted">No recipe found. Still encoded, or encrypted with a key the sample does not contain.</span>{% endif %}
           </td>
           {% if cyberchef %}
@@ -157,7 +157,7 @@
       <a class="tbtn chef-original" href="{{ chef_url(analysis.original) }}" target="_blank" rel="noopener noreferrer"
          data-no-busy title="Open the original input with CyberChef Magic"><i class="bi bi-box-arrow-up-right"></i> Open in CyberChef</a>
       {% endif %}
-      <pre class="code-block">{{ analysis.original }}</pre>
+      <pre class="code-block">{{ analysis.original|visible }}</pre>
     </details>
   </section>
 
@@ -184,7 +184,7 @@
       <summary class="finding-summary">
         <span class="badge sev-badge-{{ f.severity }}">{{ f.severity }}</span>
         <span class="finding-type">{{ f.type | type_label }}</span>
-        <span class="finding-value mono">{{ f.value }}</span>
+        <span class="finding-value mono">{{ f.value|visible }}</span>
         {% if layer_rows and f.layer and f.layer != "1" %}<span class="badge badge-unknown" title="Found in layer path {{ f.layer }}">layer {{ f.layer.split("/")[-1] }}</span>{% endif %}
         <span class="finding-chevron"><i class="bi bi-chevron-down"></i></span>
       </summary>
@@ -192,7 +192,7 @@
       <div class="finding-body">
         {% if f.mitre %}<div class="finding-meta"><span class="mitre">{{ f.mitre|join(", ") }}</span>{% if f.defanged %} <i class="muted">value was defanged in source</i>{% endif %}</div>{% endif %}
         {% if f.description %}<div class="finding-desc">{{ f.description }}</div>{% endif %}
-        {% if f.context %}<pre class="code-block code-inline">{{ f.context }}</pre>{% endif %}
+        {% if f.context %}<pre class="code-block code-inline">{{ f.context|visible }}</pre>{% endif %}
 
         {% set shown = f.intel_display %}
         {% if shown or f.intel_summary.verdict == "not_applicable" %}

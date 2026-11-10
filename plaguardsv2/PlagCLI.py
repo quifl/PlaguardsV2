@@ -8,7 +8,7 @@ import sys
 
 import click
 
-from .GuardModules import PlagConfig, PlagEncode, PlagEngine, PlagReport, PlagStore
+from .GuardModules import PlagConfig, PlagEncode, PlagEngine, PlagReport, PlagSanitize, PlagStore
 
 SEVERITY_COLOR = {"high": "red", "medium": "yellow", "low": "green", "info": "white"}
 VERDICT_COLOR = {
@@ -137,7 +137,7 @@ def _print_summary(result: dict) -> None:
     if result["pass_log"]:
         click.echo(click.style(f"Deobfuscation applied {len(result['pass_log'])} transform(s):", bold=True))
         for entry in result["pass_log"]:
-            click.echo(f"  - {entry}")
+            click.echo(f"  - {PlagSanitize.visible(str(entry))}")
     elif result["findings"]:
         click.echo(
             "No further static rewrites could be safely applied. The findings below list "
@@ -147,13 +147,14 @@ def _print_summary(result: dict) -> None:
         click.echo("No deobfuscation transforms were needed; the input already appears to be plaintext.")
 
     click.echo(click.style("\n--- Deobfuscated script ---", bold=True))
-    click.echo(result["deobfuscated"])
+    # Sample text acts on a terminal (escape sequences) or hides in one (bidirectional controls): shown as text.
+    click.echo(PlagSanitize.visible(result["deobfuscated"]))
 
     resolved = result.get("resolved_vars") or {}
     if resolved:
         click.echo(click.style(f"\n--- {len(resolved)} statically resolved variable(s) ---", bold=True))
         for name, value in resolved.items():
-            click.echo(f"  ${name} = {value}")
+            click.echo(f"  ${PlagSanitize.visible(str(name))} = {PlagSanitize.visible(str(value))}")
 
     findings = result["findings"]
     click.echo(click.style(f"\n--- {len(findings)} finding(s) ---", bold=True))
@@ -169,7 +170,7 @@ def _print_summary(result: dict) -> None:
         intel_str = " ".join(intel_bits) if intel_bits else "intel=not_checked"
         click.echo(
             f"[{click.style(f.severity.upper(), fg=sev_color)}] "
-            f"{f.type:<11} {f.value[:60]:<60} mitre={mitre} {intel_str}"
+            f"{f.type:<11} {PlagSanitize.visible(f.value)[:60]:<60} mitre={mitre} {intel_str}"
         )
 
 
@@ -204,8 +205,8 @@ def _interactive_triage(conn, result: dict) -> None:
     stored = PlagStore.get_analysis(conn, analysis_id)
     click.echo(click.style("\n--- Interactive triage ---", bold=True))
     for f in stored["findings"]:
-        click.echo(f"\n{f['type']} : {f['value']}")
-        click.echo(f"  context: {f['context']}")
+        click.echo(f"\n{f['type']} : {PlagSanitize.visible(f['value'])}")
+        click.echo(f"  context: {PlagSanitize.visible(f['context'] or '')}")
         choice = click.prompt(
             "  Mark as [t]hreat / [f]alse-positive / [u]nknown / [s]kip",
             type=click.Choice(["t", "f", "u", "s"], case_sensitive=False),

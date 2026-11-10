@@ -8,6 +8,7 @@ from . import (
     dynamic_resolution,
     env_slicing,
     execution,
+    hidden_chars,
     lolbin,
     memory_loading,
     misc_indicators,
@@ -31,4 +32,5 @@ SIGNATURES = (
     + dynamic_resolution.RULES
     + secure_string_bridge.RULES
     + service_control.RULES
+    + hidden_chars.RULES
 )

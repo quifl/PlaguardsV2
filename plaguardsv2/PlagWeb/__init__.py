@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Flask, Response, flash, g, jsonify, redirect, render_template, request, url_for
 
 from ..GuardModules import PlagBatch, PlagConfig, PlagEngine, PlagFilter, PlagGrep, PlagIntel, PlagReport
-from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagStore, PlagTable
+from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagSanitize, PlagStore, PlagTable
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
@@ -63,6 +63,8 @@ def create_app(db_path: str | None = None) -> Flask:
         return render_template("404.html"), 404
 
     app.add_template_filter(_plural, "plural")
+    # Sample text is shown with its control and invisible characters written out (PlagSanitize).
+    app.add_template_filter(PlagSanitize.visible, "visible")
 
     @app.template_filter("timestamp_to_str")
     def timestamp_to_str(ts, fmt: str = "%Y-%m-%d %H:%M"):

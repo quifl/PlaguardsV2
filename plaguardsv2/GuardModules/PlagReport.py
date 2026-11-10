@@ -15,7 +15,7 @@ import pypdf
 from xhtml2pdf import pisa
 
 from . import (PlagCharts, PlagConfig, PlagEncode, PlagExplain, PlagGeo, PlagGrep,
-               PlagMitre, PlagWatermark)
+               PlagMitre, PlagSanitize, PlagWatermark)
 
 TEMPLATE_DIR = Path(__file__).parent / "report_templates"
 LOGO_PATH = Path(__file__).parent.parent / "PlagWeb" / "static" / "assets" / "plaguard-logo.png"
@@ -141,11 +141,11 @@ def _as_dict(f, index: int) -> dict:
     d["n"] = index
     # Reports get shared around, so network-reachable indicators are defanged
     # to make them non-clickable and safe to paste into a ticket.
-    d["display_value"] = PlagGrep.defang(d.get("value", ""), d.get("type"))
+    d["display_value"] = PlagSanitize.visible(PlagGrep.defang(d.get("value", ""), d.get("type")))
     d["display_value_parts"] = _wrap_value(d["display_value"])
     # Context is usually one unbroken blob - pre-split it or it runs straight
     # off the edge of the table.
-    d["context_parts"] = _wrap_value(str(d.get("context") or ""), CONTEXT_WRAP_COLUMNS)
+    d["context_parts"] = _wrap_value(PlagSanitize.visible(str(d.get("context") or "")), CONTEXT_WRAP_COLUMNS)
     d["type_label"] = TYPE_LABEL.get(d.get("type"), d.get("type", "").replace("_", " ").title())
     d["severity_label"] = SEVERITY_LABEL.get(d.get("severity"), d.get("severity", ""))
     d["mitre_described"] = [PlagMitre.describe(t) for t in d.get("mitre") or []]
@@ -237,7 +237,7 @@ def _resolved_row(name: str, value) -> dict:
     character codes, or another Base64 blob. Decoding it here means the table
     shows what it holds instead of a wall of digits.
     """
-    shown = PlagGrep.defang_text(str(value))
+    shown = PlagSanitize.visible(PlagGrep.defang_text(str(value)))
     row = {
         "name": name,
         "value": shown,
@@ -249,7 +249,7 @@ def _resolved_row(name: str, value) -> dict:
     payload = PlagEncode.decode_payload(str(value))
     if payload:
         how, text = payload
-        decoded = PlagGrep.defang_text(text)
+        decoded = PlagSanitize.visible(PlagGrep.defang_text(text))
         row["decoded_how"] = how
         row["decoded"] = decoded
         row["decoded_parts"] = _wrap_value(decoded, RESOLVED_WRAP_COLUMNS)
@@ -287,7 +287,7 @@ def _numbered_lines(text: str) -> list[dict]:
     shape (always empty) so the templates need no special-casing.
     """
     rows: list[dict] = []
-    for i, line in enumerate((text or "").split("\n")):
+    for i, line in enumerate(PlagSanitize.visible(text or "").split("\n")):
         if not line:
             rows.append({"n": i + 1, "gutter": "", "text": ""})
             continue
@@ -424,10 +424,10 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         "resolved_vars": resolved_vars,
         "resolved_display": resolved_display,
         "pass_log_display": [
-            {"entry": entry, "why": PlagExplain.explain(entry)}
+            {"entry": PlagSanitize.visible(str(entry)), "why": PlagExplain.explain(entry)}
             for entry in _transform_entries(analysis.get("pass_log", []))
         ],
-        "analysis_notes": _status_entries(analysis.get("pass_log", [])),
+        "analysis_notes": [PlagSanitize.visible(str(note)) for note in _status_entries(analysis.get("pass_log", []))],
         "severity_chart": PlagCharts.severity_bar_chart(severity_counts) if findings else None,
         "triage_chart": PlagCharts.triage_pie_chart(triage_counts) if findings else None,
         "logo_data_uri": _logo_data_uri(),
