@@ -75,7 +75,9 @@ extraction work exactly the same.
 ## How it works
 
 1. **It works out the language** of the input from its content (PowerShell,
-   batch, JScript, VBScript or plain text), never from the file extension.
+   batch, JScript, VBScript or plain text). The file extension is only a weak
+   hint: it decides when the content says too little (a one-line `.ps1`), and
+   never overrides what the content shows.
 2. **It undoes the obfuscation step by step.** Split strings are joined,
    encoded data is decoded, character codes become characters, variables are
    replaced with their values, and so on, until nothing more changes.
@@ -85,7 +87,10 @@ extraction work exactly the same.
    with the rules of its own language, and shown under its own header. The
    parent keeps a `<<layer N>>` marker where it was.
 4. **It extracts indicators from every layer** and records which layer each
-   one came from.
+   one came from. When a script builds a value from pieces (`'http://ex' +
+   'ample.com'`), only the whole value is reported: a piece that is found
+   only in the obfuscated text and sits inside a whole one is left out, never
+   looked up, and listed under `suppressed_fragments` in the JSON.
 5. **It checks the indicators** with the threat-intel providers you set up and
    locates every IP address.
 
@@ -130,7 +135,9 @@ concatenation, `-join` / `-split` / `-replace`, the `-f` format operator,
 `[Text.Encoding]::*.GetString`, `[byte[]]` arrays, backticks, `[string]`
 casts, aliases (`iwr` becomes `Invoke-WebRequest`), typographic quotes and
 dashes, and variables traced through reassignments. `Invoke-Expression`,
-`[ScriptBlock]::Create` and nested `powershell -Command` calls become layers.
+`[ScriptBlock]::Create` and nested `powershell -Command` calls become layers,
+and so does `cmd /c` (read as a batch command line), and a variable that holds
+a here-string and is run with `iex $s` or `$s | iex`.
 
 **Batch and cmd.** Read in cmd.exe's own parsing order: `%var%` expansion
 with substring (`%var:~start,len%`) and replace (`%var:str=repl%`) forms,

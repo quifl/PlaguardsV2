@@ -3,6 +3,81 @@
 What changed in PlaguardsV2, newest first. Dates are when the change reached
 this repository.
 
+## 2026-11-09: Review fixes
+
+A review of the layered engine turned up seven problems. All are fixed in the
+layered engine. `--legacy-pipeline` still produces the output it produced
+before; it is faster, because it shares the speed-ups below.
+
+### Fixed
+
+- **Code held in a string is no longer damaged by the script around it.**
+  When a script builds code as a string and runs it (`eval("...")`,
+  `Execute "..."`, `iex '...'`, `WScript.Shell.Run`), the folds for `"a" & "b"`,
+  `'x' + 'y'`, `Chr()`, `[char]`, `String.fromCharCode`, `atob` and string
+  methods used to reach into that string. They broke its quotes, so the code
+  was never opened as a layer and the findings carried false indicators.
+  Folds now read string literals as tokens: they join and decode whole
+  literals in code and leave everything inside a literal alone; the code
+  inside is read when its layer is opened. A step that would change a literal
+  it did not consume is rolled back and listed under `rejected` in the JSON. Escapes
+  follow the language, so `"C:\\x64\\tool.exe"` keeps its backslashes instead
+  of losing `\x64` and reporting a made-up path. A PowerShell string that
+  holds a `$( )` with strings of its own, such as
+  ``"$($lines -join "`r`n")"``, is read as one string: the cleanup of stray
+  backticks used to turn its `` `r`n `` into `` `rn ``, as it did in several
+  places of PowerShellGet's own module and of Pester.
+- **One-line JScript droppers are recognised.** `eval('WScript.Echo("a"+"b")');`
+  and `WScript['Echo']('x');` were read as plain text, so their `eval` and
+  member-access handling never ran.
+- **`cmd /c` inside PowerShell or plain text is read as a batch command
+  line.** Variables set earlier on the line and `/v:on` delayed expansion now
+  resolve the way they do in a batch file.
+- **A variable that holds a here-string and is run with `iex $s` or
+  `$s | iex` opens as a layer**, as `$p = '...'; iex $p` already did.
+- **Pieces of a split indicator are no longer reported.** `'http://ex' +
+  'ample.com'` used to report `http://ex` beside `http://example.com`, and
+  each piece was looked up with your providers. When the pieces are joined in
+  one expression, only the whole value is reported now; pieces kept in separate
+  variables are still reported as they are written. The pieces are listed under `suppressed_fragments` in the JSON
+  and in the run notes, and are never sent to a provider or a geolocation
+  service. A value that also appears complete in the deobfuscated text is
+  never treated as a piece.
+- **Large inputs are much faster.** On a 1 MB test script the layered engine
+  takes 4.7 s instead of 8.3 s, and on 5 MB 17.7 s instead of 118 s. A 1 MB
+  file of about 3,000 small scripts with an encoded stage each took 49 s and
+  now takes 4.6 s. A script with thousands of indicators is read in seconds, where
+  8,000 split URLs used to take 21 s to extract.
+- **Pathological input stays bounded.** Runs of quotes, backticks, carets,
+  percent signs and parentheses, `+'a'` chains, Base64 with a blank between
+  every character, 10,000 nested parentheses and a 256 KB line with no
+  newline each finish within 10 s of CPU time, and so do thousands of
+  different indicators, and a script that appends to a variable on every line
+  (the text such a script resolves to grows with its square, so a layer now
+  stops folding once it has used its share and says `eval_budget` in the JSON).
+
+### New
+
+- **The file name is a weak hint to the language.** `.ps1`, `.psm1`, `.psd1`,
+  `.bat`, `.cmd`, `.js`, `.jse`, `.vbs`, `.vbe`, `.hta` and `.wsf` decide only
+  when the content says too little to tell (a one-line `.ps1`); what the
+  content shows always wins. The root layer is then flagged
+  `language-from-extension`.
+- **A time budget.** `--time-budget SECONDS` on the command line stops opening
+  layers after that long and reports what was found. The dashboard allows one
+  file 120 s and one upload 240 s (`PLAGUARDSV2_MAX_RUN_SECONDS`,
+  `PLAGUARDSV2_REQUEST_BUDGET_SECONDS`; `0` turns one off). A file that cannot
+  start in time is stored as skipped with the reason, and the batch is marked
+  partial.
+- **`PLAGUARDSV2_WORKER_TIMEOUT`** sets how long gunicorn lets a worker stay
+  silent (default 300 s).
+
+### Changed
+
+- The worker timeout was 60 s, which could kill a worker partway through an
+  upload near the 5 MB per file and 100 MB per upload caps. The Docker image and
+  `install.sh` no longer pass `--timeout`, so the variable above applies.
+
 ## 2026-11-08: Layered deobfuscation
 
 ### New
