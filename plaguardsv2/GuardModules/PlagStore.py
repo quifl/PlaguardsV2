@@ -388,11 +388,23 @@ def delete_all_analyses(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def update_triage(conn: sqlite3.Connection, finding_id: int, status: str, note: str = "") -> None:
-    conn.execute(
-        "UPDATE findings SET triage_status = ?, triage_note = ? WHERE id = ?",
-        (status, note, finding_id),
-    )
+def get_finding(conn: sqlite3.Connection, finding_id: int) -> dict | None:
+    """One finding's id, analysis and current triage, or None."""
+    row = conn.execute(
+        "SELECT id, analysis_id, triage_status, triage_note FROM findings WHERE id = ?", (finding_id,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def update_triage(conn: sqlite3.Connection, finding_id: int, status: str, note: str | None = None) -> None:
+    """Set a finding's verdict. `note=None` keeps the note it has; a string (even empty) replaces it."""
+    if note is None:
+        conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (status, finding_id))
+    else:
+        conn.execute(
+            "UPDATE findings SET triage_status = ?, triage_note = ? WHERE id = ?",
+            (status, note, finding_id),
+        )
     conn.commit()
 
 

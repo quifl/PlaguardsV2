@@ -12,6 +12,7 @@ from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagStore, PlagTable
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
+MAX_NOTE_CHARS = 2000
 
 
 def _ids(values) -> list[int]:
@@ -19,6 +20,13 @@ def _ids(values) -> list[int]:
     if isinstance(values, str):
         values = values.split(",")
     return [int(v) for v in values if str(v).strip().isdigit()]
+
+
+def _redact_argument() -> dict:
+    """The one query argument a report page hands on to its PDF. Nothing else from the query string
+    reaches url_for: an argument named like a route parameter (analysis_id) or like one of its own
+    (_method) raised a 500, and the rest was never meant to be chosen by whoever built the link."""
+    return {"redact": "1"} if request.args.get("redact") == "1" else {}
 
 
 def _plural(count: int, noun: str, plural: str | None = None) -> str:
@@ -309,11 +317,18 @@ def create_app(db_path: str | None = None) -> Flask:
     def triage_finding(analysis_id, finding_id):
         payload = request.get_json(silent=True) or request.form
         status = payload.get("status")
-        note = payload.get("note", "")
+        note = payload.get("note")
         if status not in VALID_STATUSES:
             return jsonify({"error": "invalid status"}), 400
+        if note is not None and len(str(note)) > MAX_NOTE_CHARS:
+            return jsonify({"error": f"the note is limited to {MAX_NOTE_CHARS} characters"}), 400
         conn = get_db()
-        PlagStore.update_triage(conn, finding_id, status, note)
+        finding = PlagStore.get_finding(conn, finding_id)
+        # A finding of another analysis, or none at all, is not this page's to change.
+        if finding is None or finding["analysis_id"] != analysis_id:
+            return jsonify({"error": "not found"}), 404
+        # No note in the request keeps the note already saved: a verdict change is not an erasure.
+        PlagStore.update_triage(conn, finding_id, status, None if note is None else str(note))
         return jsonify({"ok": True, "status": status})
 
     @app.route("/analysis/<int:analysis_id>/triage-all", methods=["POST"])
@@ -328,7 +343,7 @@ def create_app(db_path: str | None = None) -> Flask:
         if data is None:
             return jsonify({"error": "not found"}), 404
         for finding in data["findings"]:
-            PlagStore.update_triage(conn, finding["id"], status, finding.get("triage_note") or "")
+            PlagStore.update_triage(conn, finding["id"], status)
         return jsonify({"ok": True, "status": status, "updated": len(data["findings"])})
 
     def _render_report_response(analysis_id: int, disposition: str):
@@ -367,8 +382,7 @@ def create_app(db_path: str | None = None) -> Flask:
         return render_template(
             "report_view.html",
             report_title=f"Plaguards Report {analysis_id}",
-            pdf_url=url_for("inline_report", analysis_id=analysis_id,
-                            **request.args.to_dict()),
+            pdf_url=url_for("inline_report", analysis_id=analysis_id, **_redact_argument()),
         )
 
     @app.route("/analysis/<int:analysis_id>/report/pdf")
@@ -451,7 +465,7 @@ def create_app(db_path: str | None = None) -> Flask:
         return render_template(
             "report_view.html",
             report_title=f"Plaguards Report {label}",
-            pdf_url=url_for("batch_report", **request.args.to_dict()),
+            pdf_url=url_for("batch_report", ids=",".join(map(str, ids)), **_redact_argument()),
         )
 
     @app.route("/history/report")
