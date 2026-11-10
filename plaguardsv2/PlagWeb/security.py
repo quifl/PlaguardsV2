@@ -267,12 +267,13 @@ def secret_key(db_path: str | None, configured: str | None) -> str:
     return key
 
 
-def refuse(status: int, heading: str, message: str, next_step: str = ""):
-    """The answer to a request this server will not serve: a small page, or JSON for a script that asked for JSON."""
+def refuse(status: int, heading: str, message: str, next_step: str = "", back: bool = True):
+    """The answer to a request this server will not serve: a small page, or JSON for a script that asked for JSON.
+    `back` adds a link to the dashboard's start page, which is no use on a name the server does not answer to."""
     if request.is_json or request.accept_mimetypes.best == "application/json":
         return jsonify({"error": message}), status
     return render_template("refused.html", heading=heading, message=message, next_step=next_step,
-                           back=url_for("index")), status
+                           back=url_for("index") if back else ""), status
 
 
 def _too_large(_error):
@@ -307,9 +308,12 @@ def init_app(app: Flask, db_path: str | None) -> None:
         # browser (DNS rebinding): the browser sends the attacker's name as Host.
         name = host_name(request.host)
         if not is_loopback(name) and name not in extra_hosts:
+            if request.endpoint == "static":
+                return None             # the shipped files hold nothing private; the page below needs its style
             return refuse(400, "Unknown host name",
                           "This server answers only to the names it was configured with, and the request used another.",
-                          "To serve another name, add it to PLAGUARDSV2_ALLOWED_HOSTS and set PLAGUARDSV2_ACCESS_TOKEN.")
+                          "To serve another name, add it to PLAGUARDSV2_ALLOWED_HOSTS and set PLAGUARDSV2_ACCESS_TOKEN.",
+                          back=False)
         wrong_name = _wrong_name(name)
         if wrong_name is not None:
             return wrong_name
@@ -360,7 +364,10 @@ def init_app(app: Flask, db_path: str | None) -> None:
         # setdefault: a route that sets its own (the offline CyberChef needs a looser policy) keeps it.
         headers = response.headers
         headers.setdefault("X-Content-Type-Options", "nosniff")
-        headers.setdefault("Referrer-Policy", "no-referrer")
+        # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` with every form post,
+        # even to the page's own origin, and the CSRF check has to refuse a null origin (sandboxed pages and an
+        # attacker's own no-referrer page send it too). Nothing is sent to another site either way.
+        headers.setdefault("Referrer-Policy", "same-origin")
         headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         # The other loopback name, where CyberChef runs, cannot embed or read anything from this one.
         headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")

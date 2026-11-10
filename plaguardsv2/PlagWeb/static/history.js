@@ -7,6 +7,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const countEl = document.getElementById("selectedCount");
 
   const updateState = () => {
+    // An empty History has no table, and none of these controls.
+    if (!countEl || !exportBtn || !deleteBtn) return;
     const checked = document.querySelectorAll(".row-check:checked").length;
     countEl.textContent = `${checked} selected`;
     exportBtn.disabled = checked === 0;

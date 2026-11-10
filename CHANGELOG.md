@@ -43,7 +43,7 @@ this repository.
   icons and the fonts are bundled in `static/vendor/` (with their licences and
   checksums), so the dashboard works offline. Pages send
   `default-src 'self'; frame-ancestors 'none'; form-action 'self'`, `nosniff`,
-  `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; inline scripts
+  `Referrer-Policy: same-origin` and `Cache-Control: no-store`; inline scripts
   and handlers moved into `app.js`.
 - **The session secret is random.** It was a constant in the source, and
   `.env.example` shipped another. It is now generated on the first start and
