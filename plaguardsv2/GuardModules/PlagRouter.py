@@ -58,11 +58,14 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\bString\.fromCharCode\b|\batob\s*\(|\bunescape\s*\(", _F), 3, 1),
         (re.compile(r"\b(?:setTimeout|setInterval)\s*\(", _F), 2, 1),
         (re.compile(r"\b(?:document|window)\.\w+", _F), 2, 1),
-        # A statement that opens with eval( or has it after an operator. Prose
-        # says "the eval() function": a word in front of it does not count.
-        (re.compile(r"(?:^|[=;{}(,])[ \t]*eval\s*\(", re.MULTILINE), 2.5, 1),
+        # A statement that opens with eval(. Prose says "the eval() function", a log line
+        # says cmd=eval(...), and VBScript has a case-insensitive Eval it assigns from:
+        # only the start of a line or of a `;` statement counts.
+        (re.compile(r"(?:^|;)[ \t]*eval\s*\(", re.MULTILINE), 2.5, 1),
         # name['member'](...) on a bare identifier: the computed call JScript droppers use.
         (re.compile(r"(?<![\w$.])[A-Za-z_]\w*\s*\[\s*(?:'[^'\n]*'|\"[^\"\n]*\")\s*\]\s*\(", re.MULTILINE), 2, 1),
+        # No other language reads WScript['Echo'].
+        (re.compile(r"\bWScript\s*\[\s*['\"]", _F), 3, 1),
         (re.compile(r"\bWScript\.(?!Echo\b)\w+\s*\(", _F), 1, 1),
         (re.compile(r";[ \t]*$", _F), 0.5, 4),
     ],

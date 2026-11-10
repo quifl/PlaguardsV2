@@ -113,13 +113,38 @@ def literal_value(text: str, start: int) -> tuple[str, int] | None:
         return PlagDeobfus._unescape_ps_string(text[start:end]), end
     body = text[start + 1:end - 1]
     # A subexpression is code run at that point; `$(1+1)` is foldable but
-    # `$(whoami)` is not, and neither is a static stage.
-    if "$(" in body:
+    # `$(whoami)` is not, and neither is a static stage. An escaped `$(` is text.
+    if _SUBEXPR_RE.search(body):
         return None
-    value = PlagEval.expand_double_quoted(body, {})
+    value = PlagEval.expand_double_quoted(_mark_doubled_quotes(body), {})
     if not isinstance(value, str):
         return None
-    return value, end
+    return value.replace(_DOUBLED, '"'), end
+
+
+_DOUBLED = "\x01"
+# A `$(` that no backtick escapes: an even run of backticks, possibly none, in front.
+_SUBEXPR_RE = re.compile(r"(?<!`)(?:``)*\$\(")
+
+
+def _mark_doubled_quotes(body: str) -> str:
+    """A body with each `""` (one quote, in a double-quoted string) swapped for a marker, so
+    the escape reader that follows sees what the string holds; backtick pairs are left whole."""
+    if '""' not in body:
+        return body
+    out, i, n = [], 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "`" and i + 1 < n:
+            out.append(body[i:i + 2])
+            i += 2
+        elif c == '"' and body[i + 1:i + 2] == '"':
+            out.append(_DOUBLED)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def _skip_ws(text: str, i: int) -> int:
@@ -255,6 +280,25 @@ _PS_CMD_QUOTED_RE = re.compile(r"(?P<q>['\"])[^'\"\n]*?" + _EXE_START + r"cmd(?:
 _PATH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:\\/.-~")
 
 
+def _without_closers(text: str, rest: int, stop: int) -> int:
+    """`stop` moved back over blanks and over the `}` or `)` that close a block or a
+    group the command sits in: `if ($x) { cmd /c "..." }` runs to the brace, not past it."""
+    counts = {c: text.count(c, rest, stop) for c in "(){}"}
+    while stop > rest:
+        c = text[stop - 1]
+        if c in " \t":
+            stop -= 1
+        elif c == ")" and counts[")"] > counts["("]:
+            counts[")"] -= 1
+            stop -= 1
+        elif c == "}" and counts["}"] > counts["{"]:
+            counts["}"] -= 1
+            stop -= 1
+        else:
+            break
+    return stop
+
+
 def _opens_a_statement(text: str, pos: int, path_before: bool) -> bool:
     """Is the word at `pos` the command of its statement: at the start of the
     text or a line, after `;` `|` `{` `(`, after the call operator, or as the
@@ -293,8 +337,7 @@ class PsCmdHandoff(Pass):
                 continue
             stop = ends.after(m.end())
             rest = PlagShellArgs.skip_blanks(text, m.end(), stop)
-            while stop > rest and text[stop - 1] in " \t":
-                stop -= 1
+            stop = _without_closers(text, rest, stop)
             if rest >= stop:
                 continue
             found_literal = literal_value(text, rest)
@@ -321,10 +364,78 @@ _RUN = r"(?:Invoke-" r"Expression|iex)"
 _MAX_HERE_CHARS = 8 * 1024 * 1024
 
 
-def _not_a_plain_variable(text: str, name: str) -> bool:
-    """A name that is also a loop variable, a parameter or a reference."""
-    return re.search(rf"\bfor(?:each)?\s*\(\s*\${name}\b|\[ref\]\s*\${name}\b|\bparam\s*\([^)]*\${name}\b|"
-                     rf"\b(?:Set|New|Remove)-Variable\b[^\n;]*\b{name}\b", text, re.IGNORECASE) is not None
+# Where a variable is written: `$s =`, `$s +=`, `$script:s =`, `${s} =`, `$s++`, `++$s`.
+# PowerShell names are not case-sensitive, so every name is read lowercased.
+_SCOPES = r"(?:script|global|local|private):"
+_ASSIGNED_RE = re.compile(
+    rf"(?<![\w$])\$(?:\{{(?:{_SCOPES})?(?P<b>[^}}\n]{{1,64}})\}}|(?:{_SCOPES})?(?P<p>[A-Za-z_]\w*))"
+    r"(?=[ \t]*(?:[+\-*/%]|\?\?)?=(?!=)|[ \t]*(?:\+\+|--))", re.IGNORECASE)
+_PRE_STEP_RE = re.compile(r"(?:\+\+|--)[ \t]*\$(?:\{(?P<b>[^}\n]{1,64})\}|(?P<p>[A-Za-z_]\w*))")
+# `$a, $b = 1, 2`
+_LIST_ASSIGN_RE = re.compile(r"(?:^|[;{(])[ \t]*(?P<targets>\$[\w:{}]+(?:[ \t]*,[ \t]*\$[\w:{}]+)+)[ \t]*=(?!=)",
+                             re.MULTILINE)
+_TARGET_NAME_RE = re.compile(rf"\$(?:\{{(?:{_SCOPES})?([^}}\n]+)\}}|(?:{_SCOPES})?([A-Za-z_]\w*))", re.IGNORECASE)
+# A name that is a loop variable, a reference, a parameter, an output variable or handled by *-Variable.
+_SHADOW_RE = re.compile(
+    r"\bfor(?:each)?\s*\(\s*\$(?P<loop>\w+)\b"
+    r"|\[ref\]\s*\$(?P<ref>\w+)"
+    r"|\b(?:param|function\s+[\w-]+)[ \t]*(?P<paren>\()"
+    r"|\b(?:Set|New|Remove|Clear)-Variable\b(?P<cmd>[^\n;]*)"
+    r"|(?<![\w-])-(?:OutVariable|ov|ErrorVariable|ev|WarningVariable|wv|InformationVariable|iv|PipelineVariable|pv)"
+    r"(?:[ \t]+|[:=])\+?(?P<outvar>\w+)"
+    r"|\bvariable:(?P<drive>\w+)", re.IGNORECASE)
+_MAX_PARAMS_CHARS = 2000
+
+
+def _paren_body(text: str, open_at: int) -> str:
+    """The text between the `(` at `open_at` and its `)`, or the next 2000 characters."""
+    depth, end = 0, min(len(text), open_at + _MAX_PARAMS_CHARS)
+    for k in range(open_at, end):
+        c = text[k]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_at + 1:k]
+    return text[open_at + 1:end]
+
+
+def variable_facts(text: str) -> tuple[dict[str, int], set[str]]:
+    """({lowercase name: how many times it is assigned}, the lowercase names that are
+    loop variables, parameters, references or output variables): one pass over the text,
+    however many variables it has."""
+    assigned: dict[str, int] = {}
+
+    def count(name: str) -> None:
+        assigned[name.lower()] = assigned.get(name.lower(), 0) + 1
+
+    for m in _ASSIGNED_RE.finditer(text):
+        count(m.group("b") or m.group("p"))
+    for m in _PRE_STEP_RE.finditer(text):
+        count(m.group("b") or m.group("p"))
+    for m in _LIST_ASSIGN_RE.finditer(text):
+        for n in _TARGET_NAME_RE.finditer(m.group("targets")):
+            count(n.group(1) or n.group(2))
+    risky: set[str] = set()
+    for m in _SHADOW_RE.finditer(text):
+        if m.group("paren"):
+            risky.update(n.lower() for n in re.findall(r"\$(?:\w+:)?(\w+)", _paren_body(text, m.start("paren"))))
+        elif m.group("cmd") is not None:
+            risky.update(w.lower() for w in re.findall(r"\w+", m.group("cmd")))
+        else:
+            risky.add(next(g for g in m.group("loop", "ref", "outvar", "drive") if g).lower())
+    return assigned, risky
+
+
+_HERE_VAR = r"(?P<var>\$(?P<name>[A-Za-z_]\w*))(?![\w:])"
+# Where a variable is the whole argument of Invoke-Expression, [ScriptBlock]::Create or `| iex`.
+_HERE_SITES = tuple(re.compile(pattern, re.IGNORECASE | re.MULTILINE) for pattern in (
+    rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]+(?:-Command[ \t]+)?{_HERE_VAR}(?=[ \t]*(?:$|[;|}})\n]|\x00CMT))",
+    rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]*\([ \t]*{_HERE_VAR}[ \t]*\)",
+    rf"\[(?:System\.Management\.Automation\.)?ScriptBlock\]::Create\s*\(\s*{_HERE_VAR}\s*\)",
+    rf"{_HERE_VAR}[ \t]*\|[ \t]*{_RUN}(?![\w-])",
+))
 
 
 class PsHereStringIex(Pass):
@@ -344,41 +455,36 @@ class PsHereStringIex(Pass):
             return PassResult()
         found = PlagLiteral.scan(text, PlagLiteral.PS)
         spans = [(s, e) for s, e, _k in found.literals]
-        assigned: dict[str, int] = {}
-        for m in PlagDeobfus._ASSIGN_COUNT_RE.finditer(text):
-            assigned[m.group(1)] = assigned.get(m.group(1), 0) + 1
+        assigned, shadowed = variable_facts(text)
         values: dict[str, tuple[int, int]] = {}
         for m in _HERE_ASSIGN_RE.finditer(text):
-            name = m.group("name")
-            if assigned.get(name) != 1 or PlagShellArgs.container(spans, m.start()) is not None:
+            name = m.group("name").lower()
+            if assigned.get(name) != 1 or name in shadowed or PlagShellArgs.container(spans, m.start()) is not None:
                 continue
             literal = literal_value(text, m.end())
-            if literal is None or literal[1] - m.end() > _MAX_HERE_CHARS or _not_a_plain_variable(text, name):
+            if literal is None or literal[1] - m.end() > _MAX_HERE_CHARS:
                 continue
             if not _STATEMENT_END_RE.match(text, literal[1]):
                 continue
             values[name] = (m.end(), literal[1])
+        if not values:
+            return PassResult()
         edits = []
-        for name, (here_start, here_end) in values.items():
-            var = rf"(?P<var>\${re.escape(name)})(?![\w:])"
-            sites = (
-                rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]+(?:-Command[ \t]+)?{var}(?=[ \t]*(?:$|[;|}})\n]|\x00CMT))",
-                rf"(?<![\w$.\-]){_RUN}(?![\w-])[ \t]*\([ \t]*{var}[ \t]*\)",
-                rf"\[(?:System\.Management\.Automation\.)?ScriptBlock\]::Create\s*\(\s*{var}\s*\)",
-                rf"{var}[ \t]*\|[ \t]*{_RUN}(?![\w-])",
-            )
-            for index, pattern in enumerate(sites):
-                for m in re.finditer(pattern, text, re.IGNORECASE | re.MULTILINE):
-                    at = m.start("var")
-                    if at < here_end or PlagShellArgs.container(spans, at) is not None:
-                        continue
-                    if index == 3:
-                        k = at - 1
-                        while k >= 0 and text[k] in " \t":
-                            k -= 1
-                        if k >= 0 and text[k] not in "\n;{(=":
-                            continue        # not the whole pipeline input
-                    edits.append((at, m.end("var"), text[here_start:here_end]))
+        for index, pattern in enumerate(_HERE_SITES):
+            for m in pattern.finditer(text):
+                here = values.get(m.group("name").lower())
+                if here is None:
+                    continue
+                at = m.start("var")
+                if at < here[1] or PlagShellArgs.container(spans, at) is not None:
+                    continue
+                if index == 3:
+                    k = at - 1
+                    while k >= 0 and text[k] in " \t":
+                        k -= 1
+                    if k >= 0 and text[k] not in "\n;{(=":
+                        continue        # not the whole pipeline input
+                edits.append((at, m.end("var"), text[here[0]:here[1]]))
         if not edits:
             return PassResult()
         new = PlagLiteral.apply_edits(text, PlagLiteral.disjoint(edits))
