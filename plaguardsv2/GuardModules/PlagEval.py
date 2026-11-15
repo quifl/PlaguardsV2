@@ -89,6 +89,14 @@ class Unknown:
 
 UNKNOWN = Unknown()
 
+
+class Char(str):
+    """One [char]. PowerShell reads it as text on the left of `+` and as a number in `-bor`, `-` and
+    `[int]`, so the extended evaluator (PlagEvalX) keeps it apart from a one-letter string. Only that
+    evaluator makes one; the legacy pipeline never sees this type."""
+    __slots__ = ()
+
+
 _CODECS = {
     "utf8": "utf-8", "ascii": "ascii", "unicode": "utf-16-le",
     "utf32": "utf-32-le", "utf7": "utf-7", "bigendianunicode": "utf-16-be",
@@ -248,6 +256,9 @@ def expand_double_quoted(raw: str, variables: dict) -> object:
     """Resolve backtick escapes and $var / ${var} interpolation inside a
     double-quoted string body. Returns UNKNOWN if an interpolated variable
     has no known value."""
+    if is_extended():
+        from . import PlagEvalX
+        return PlagEvalX.expand(raw, variables)
     out = []
     i, n = 0, len(raw)
     while i < n:
@@ -1220,14 +1231,20 @@ def evaluate(expression: str, variables: dict):
         work[0] -= len(expression)
         if work[0] < 0 or work[1] < 0:
             return UNKNOWN          # the layer's budget is spent: nothing more is folded
-    tokens = tokenize(expression)
-    if tokens is None:
-        return UNKNOWN
-    parser = Parser(tokens, variables)
-    try:
-        value = parser.parse_expression()
-    except Exception:
-        return UNKNOWN
+    if is_extended():
+        # PowerShell's own operator order and operand types (PlagEvalX); the legacy parser below is
+        # kept exactly as it was, for --legacy-pipeline.
+        from . import PlagEvalX
+        value = PlagEvalX.evaluate(expression, variables)
+    else:
+        tokens = tokenize(expression)
+        if tokens is None:
+            return UNKNOWN
+        parser = Parser(tokens, variables)
+        try:
+            value = parser.parse_expression()
+        except Exception:
+            return UNKNOWN
     if work is not None and isinstance(value, str) and len(value) >= GROWTH_MIN_VALUE:
         work[1] -= len(value)
     return value
