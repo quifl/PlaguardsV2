@@ -35,6 +35,11 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\|\s*%\s*\{|\|\s*\?\s*\{", _F), 2, 2),
         (re.compile(r"\bparam\s*\(", _F), 2, 1),
         (re.compile(r"\$_\b|\$true\b|\$false\b|\$null\b", _F), 1, 3),
+        # `function Name($a, [int]$b)`: a named function whose parameters are `$` variables, and the call
+        # operator on a variable. A file of small functions has nothing else to say it is PowerShell, and
+        # the JScript `function (` marker would claim it (five of fifty stock Windows scripts were read so).
+        (re.compile(r"\bfunction[ \t]+[\w:-]+[ \t]*\([ \t]*(?:\[[^\]\n]*\][ \t]*)*\$[A-Za-z_]", _F), 2.5, 2),
+        (re.compile(r"(?:^|[;{(|])[ \t]*&[ \t]*\$[A-Za-z_]\w*", _F), 2, 1),
     ],
     Lang.BATCH: [
         (re.compile(r"^[ \t]*@?echo\s+off\b", _F), 5, 1),

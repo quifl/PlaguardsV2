@@ -6,6 +6,7 @@ Jinja2>=3.1,<4
 xhtml2pdf>=0.2.16,<0.3
 pypdf>=4.0,<7          # stitches report front matter onto the body
 pypdfium2>=4.20,<6     # fast page text, to find where each report section starts
+cryptography>=42,<51   # reads who signed a script (the Authenticode block); never verifies or decrypts with it
 openpyxl>=3.1,<4       # findings as a real .xlsx workbook
 geoip2>=4.8,<6         # optional: local MaxMind GeoLite2 lookups
 matplotlib>=3.8,<4

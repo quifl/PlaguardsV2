@@ -13,7 +13,7 @@ import ipaddress
 import re
 from dataclasses import dataclass, field
 
-from . import PlagEncode, PlagMagic
+from . import PlagEncode, PlagMagic, PlagSignature
 from .PlagRules import SIGNATURES
 
 COMMON_TLDS = {
@@ -625,7 +625,7 @@ def _mask_construction_inputs(text: str) -> str:
 
 
 def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict | None = None,
-         trim_escapes: bool = False) -> list[Finding]:
+         trim_escapes: bool = False, signature_blocks: bool = False) -> list[Finding]:
     """Scan the original and deobfuscated text, plus (optionally) the block
     of statically resolved variable values produced by PlagTrace - that is
     where IOCs assembled from concatenation/encoding finally become
@@ -635,9 +635,13 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
     finding: {(type, value.lower()): {"resolved", "deobfuscated", "original"}}.
     It changes nothing in the result. `trim_escapes` ends a URL before the
     backslash an escaped quote leaves behind (`'http://a.example\\'`); the
-    layered pipeline asks for it, the legacy one does not."""
+    layered pipeline asks for it, the legacy one does not. `signature_blocks` (layered only) leaves
+    each Authenticode signature block out of every scan and reports it once, as what it says about the file."""
     findings: dict[tuple[str, str], Finding] = {}
     source = ""
+    signature_notes = PlagSignature.describe(original) if signature_blocks else []
+    if signature_blocks:
+        original, deobfuscated, resolved = (PlagSignature.blank(t) for t in (original, deobfuscated, resolved))
 
     def add(f: Finding):
         key = (f.type, f.value.lower())
@@ -782,6 +786,9 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
     source = "deobfuscated"
     for blob_finding in _residual_b64_findings(residual_sources, wallet_values):
         add(blob_finding)
+    source = "original"
+    for sentence in signature_notes:
+        add(Finding("signature", PlagSignature.VALUE, "", severity="info", description=sentence))
 
     return sorted(
         _drop_prefix_duplicates(list(findings.values())),

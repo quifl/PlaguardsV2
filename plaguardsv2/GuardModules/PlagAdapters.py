@@ -7,7 +7,7 @@ lets the scheduler keep PowerShell folding out of a batch or VBScript layer.
 """
 from __future__ import annotations
 
-from . import PlagCmd, PlagDeobfus, PlagJs, PlagLoader, PlagVbs
+from . import PlagCmd, PlagDeobfus, PlagJs, PlagLoader, PlagSignature, PlagVbs
 from .PlagArtifact import Lang
 from .PlagPassApi import FunctionPass, Kind
 
@@ -159,11 +159,38 @@ def cmd_passes() -> list[FunctionPass]:
     return _chain(CMD_PASSES)
 
 
+def _outside_signatures(fn):
+    """`fn` applied to the text around Authenticode signature blocks, never to a block: its lines are a
+    PKCS#7 signature, and the recipe search reads certificate text out of them as if it were a payload."""
+    def run(text: str):
+        blocks = PlagSignature.find_blocks(text)
+        if not blocks:
+            return fn(text)
+        pieces, details, last, changed = [], [], 0, False
+        for start, end, _data in sorted(blocks):
+            if start < last:
+                continue
+            new, did, detail = fn(text[last:start])
+            pieces += [new, text[start:end]]
+            changed |= did
+            details += [detail] if did and detail else []
+            last = end
+        new, did, detail = fn(text[last:])
+        pieces.append(new)
+        changed |= did
+        details += [detail] if did and detail else []
+        return ("".join(pieces), True, "; ".join(details)) if changed else (text, False, "")
+    return run
+
+
 def magic_pass(languages=None) -> FunctionPass:
+    """The layered pipeline's recipe search: the legacy function, kept away from signature blocks."""
     (label, fn), = PlagDeobfus.fallback_passes()
-    return wrap(label, fn, fallback=True,
-                languages=languages if languages is not None else
-                Lang.PS_LIKE | {Lang.BATCH, Lang.JAVASCRIPT, Lang.VBSCRIPT})
+    wrapped = wrap(label, fn, fallback=True,
+                   languages=languages if languages is not None else
+                   Lang.PS_LIKE | {Lang.BATCH, Lang.JAVASCRIPT, Lang.VBSCRIPT})
+    wrapped.fn = _outside_signatures(fn)
+    return wrapped
 
 
 def legacy_plan(source: str) -> tuple[list[FunctionPass], list[FunctionPass]]:

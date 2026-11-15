@@ -209,6 +209,57 @@ def typed_literal_gate(before: str, after: str, language: str = Lang.POWERSHELL)
     return GateResult("TypedLiteralGate", True)
 
 
+# What a Python value looks like once it has been written into script text: the unknown-value sentinel, or the
+# text of a list (`['a', 'b']`, `[72, 105]`).
+_LEAK_RE = re.compile(r"<Unknown>|\[(?:'[^'\n]{0,200}'(?:, '[^'\n]{0,200}')*)\]|\[-?\d+(?:, -?\d+)+\]")
+
+
+def sentinel_leak_gate(before: str, after: str) -> GateResult:
+    """A fold must not write one of the evaluator's own values into the script.
+
+    A value that could not be worked out is UNKNOWN, and a list is not text: when either reaches a string
+    by way of str(), the result is `<Unknown>` or `['a', 'b']` in the middle of a script. Only the regions a
+    pass changed are read, and only a rise in the count is a leak (a script may hold such text already)."""
+    if before == after:
+        return GateResult("SentinelLeakGate", True)
+    added = removed = 0
+    for before_start, before_end, after_start, after_end in PlagLiteral._hunks(before, after):
+        added += len(_LEAK_RE.findall(after, after_start, after_end))
+        removed += len(_LEAK_RE.findall(before, before_start, before_end))
+    if added > removed:
+        return GateResult("SentinelLeakGate", False, "an evaluator value was written into the text")
+    return GateResult("SentinelLeakGate", True)
+
+
+# A string literal where a name is being bound or assigned: `foreach ('x' in ...)`, a parameter list, the target of
+# an assignment. Read on the skeleton, where a literal is its quotes and blanks.
+_BINDING_PATTERNS = {
+    "powershell": re.compile(
+        r"\bforeach\s*\(\s*['\"]"
+        r"|\b(?:param|function\s+[\w:.-]+|filter\s+[\w:.-]+)\s*\(\s*(?:\[[^\]\n]*\]\s*)*['\"]"
+        r"|(?m:^[ \t]*['\"][^'\"\n]*['\"][ \t]*[+\-*/%]?=(?![=~]))"
+        r"|['\"][ \t]*(?:\+\+|--)", re.IGNORECASE),
+    "javascript": re.compile(
+        r"\bfunction\s*[\w$]*\s*\(\s*[\"']|\bfor\s*\(\s*(?:var|let|const)?\s*[\"']|[\"']\s*[+\-*/%]?=(?![=>])"),
+    "vbscript": re.compile(
+        r"\b(?:function|sub)\s+\w+\s*\(\s*(?:byval\s+|byref\s+)?\"|(?m:^[ \t]*\"[^\"\n]*\"[ \t]*=)"
+        r"|\bdim\s+\"|\bfor\s+(?:each\s+)?\"", re.IGNORECASE),
+}
+
+
+def binding_gate(before: str, after: str, language: str) -> GateResult:
+    """A propagated value must never replace a name that is being bound or assigned. A parameter, a loop
+    variable and an assignment target are not reads: putting a literal there leaves a script that no longer
+    parses, or one that does something else. Only a rise in the count is a fault."""
+    pattern = _BINDING_PATTERNS.get(language) or (_BINDING_PATTERNS["powershell"] if language in Lang.PS_LIKE else None)
+    if pattern is None or before == after:
+        return GateResult("BindingGate", True)
+    new = len(pattern.findall(_skeleton(after, language)))
+    if new and new > len(pattern.findall(_skeleton(before, language))):
+        return GateResult("BindingGate", False, "a value was put where a name is bound")
+    return GateResult("BindingGate", True)
+
+
 def literal_integrity_gate(before: str, after: str, language: str, policy: str = "fold") -> GateResult:
     """A rewrite must leave every string literal it did not consume whole alone.
 

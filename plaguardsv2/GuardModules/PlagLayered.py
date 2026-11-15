@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from . import PlagAdapters, PlagDeobfus, PlagEval, PlagGates, PlagRouter
+from . import PlagAdapters, PlagBinding, PlagDeobfus, PlagEval, PlagGates, PlagRouter, PlagSignature
 from .PlagArtifact import DEFAULT_LIMITS, MARKER_SLOT, Artifact, ChildSpec, Lang, Limits, sha256
 from .PlagDeobfus import DeobfuscationResult, TransformRecord
 from .PlagPassApi import Context, Kind, PassResult, Record, Registry, token_nonce, token_scope
@@ -31,6 +31,10 @@ SCHEMA_VERSION = "1.0"
 
 _PARSE_GATED = {Kind.NORMALIZE, Kind.FOLD, Kind.RESOLVE, Kind.STRUCTURAL}
 _TYPE_GATED = {Kind.FOLD, Kind.RESOLVE}
+# Passes that write values into the text: none may write one of the evaluator's own (PlagGates.sentinel_leak_gate).
+_LEAK_GATED = {Kind.FOLD, Kind.RESOLVE, Kind.SEMANTIC}
+# A resolved value goes where a name is read, never where one is bound (PlagGates.binding_gate).
+_BINDING_GATED = {Kind.RESOLVE}
 # What a pass may do to string literals unless it says otherwise (Pass.literals):
 # a fold consumes whole literals, a normaliser keeps every literal's value, a
 # decoder rewrites literals by design.
@@ -325,7 +329,9 @@ class _Run:
                 flags.add("byte-order-mark-removed")
             text, replaced = _sanitize(text)
             flags |= replaced
-        language, from_prior = PlagRouter.identify_with_source(text, prior=None if self.legacy else self.prior)
+        # A signature block is 14 KB of Base64 under a few lines of script: the language is read from the script.
+        language, from_prior = PlagRouter.identify_with_source(
+            text if self.legacy else PlagSignature.blank(text), prior=None if self.legacy else self.prior)
         if from_prior:
             flags.add("language-from-extension")
         root = Artifact(id=1, parent_id=None, language=language, content=text,
@@ -398,8 +404,24 @@ class _Run:
             self._process_layer(art)
             return
         size = len(art.content)
-        with PlagEval.work_budget(size):
+        with PlagEval.work_budget(size), PlagBinding.child_writes_scope(self._child_writes):
             self._process_layer(art)
+
+    def _child_writes(self, child_id: int):
+        """The variables layer `child_id` may write in the script that runs it, read from the layer as it was
+        handed over ("*": it runs code of its own, or holds a stage, so nothing can be said). A stage that
+        starts another process, or is not PowerShell, writes none."""
+        if not 1 <= child_id <= len(self.artifacts):
+            return None
+        art = self.artifacts[child_id - 1]
+        in_process = art.language in Lang.PS_LIKE and art.edge_detail not in PlagBinding.NEW_PROCESS_EDGES
+        if isinstance(art.content, bytes) or not in_process:
+            return set()
+        writes = PlagBinding.writes_in(art.content)
+        names = set(writes.names)
+        if writes.opaque or writes.wild or writes.child_text:
+            names.add("*")
+        return names
 
     def _process_layer(self, art: Artifact) -> None:
         pre, post = (_pre_ps, _post_ps) if self.legacy else _PROCESSORS.get(art.language, _PS)
@@ -513,6 +535,10 @@ class _Run:
         policy = p.literals or _LITERAL_POLICY.get(p.kind, "")
         if policy in ("fold", "concat", "value", "unquote") and not self.legacy and result.new_content is not None:
             checks.append(PlagGates.literal_integrity_gate(text, probe, language, policy))
+        if p.kind in _LEAK_GATED and not self.legacy and result.new_content is not None:
+            checks.append(PlagGates.sentinel_leak_gate(text, probe))
+        if p.kind in _BINDING_GATED and not self.legacy and result.new_content is not None:
+            checks.append(PlagGates.binding_gate(text, probe, language))
         for gate in checks:
             gates[gate.name] = gate.ok
             if not gate.ok:
@@ -643,7 +669,8 @@ class _Run:
             # unopened is a gap in the analysis.
             pass_log.extend(f"Limit reached ({hit['limit']}) in layer {hit['artifact_id']}: {hit['detail']}"
                             for hit in self.limits_hit if hit["limit"] not in ("cycle", "max_input_bytes"))
-        residual = PlagDeobfus._scan_residual_blobs(deobfuscated)
+        # A signature block is a comment of Base64 lines, not a payload that was left unresolved.
+        residual = PlagDeobfus._scan_residual_blobs(deobfuscated if self.legacy else PlagSignature.blank(deobfuscated))
         if residual:
             pass_log.append(
                 f"{len(residual)} high-entropy blob(s) left unresolved by static "

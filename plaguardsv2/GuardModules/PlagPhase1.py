@@ -8,8 +8,8 @@ substitution visible in one place.
 """
 from __future__ import annotations
 
-from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagJsLayer, PlagLiteralPasses, PlagPsHandoff,
-               PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
+from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagJsLayer, PlagLiteralPasses, PlagPropagate, PlagPsChars,
+               PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
 from .PlagArtifact import Lang
 from .PlagPassApi import Registry
 
@@ -45,7 +45,9 @@ def build_registry() -> Registry:
     # A cmd /c command line is handed over before any PowerShell fold can touch it.
     ps_chain = [*PlagPsNormalize.passes(), PlagPsHandoff.cmd_pass()]
     replaced = []
-    ps_legacy, ps_swapped = _splice(PlagAdapters.ps_passes(), PlagLiteralPasses.ps_replacements())
+    ps_legacy, ps_swapped = _splice(PlagAdapters.ps_passes(),
+                                    {**PlagLiteralPasses.ps_replacements(), **PlagPropagate.ps_replacements(),
+                                     **PlagPsChars.replacements()})
     swapped += ps_swapped
     for p in ps_legacy:
         if p.id == "legacy.ps.decode_encoded_command":
@@ -66,10 +68,12 @@ def build_registry() -> Registry:
     standalone.id = "legacy.any.decode_standalone_payloads"
     batch_chain = [parse, batch_handoff]
 
-    js_legacy, js_swapped = _splice(PlagAdapters.js_passes(), PlagLiteralPasses.js_replacements())
+    js_legacy, js_swapped = _splice(PlagAdapters.js_passes(),
+                                    {**PlagLiteralPasses.js_replacements(), **PlagPropagate.js_replacements()})
     js_chain = [*js_legacy, *PlagJsLayer.passes()]
     continuation, *vbs_layer = PlagVbsLayer.passes()
-    vbs_legacy, vbs_swapped = _splice(PlagAdapters.vbs_passes(), PlagLiteralPasses.vbs_replacements())
+    vbs_legacy, vbs_swapped = _splice(PlagAdapters.vbs_passes(),
+                                      {**PlagLiteralPasses.vbs_replacements(), **PlagPropagate.vbs_replacements()})
     vbs_chain = [continuation, *vbs_legacy, *vbs_layer]
     swapped += js_swapped + vbs_swapped
 

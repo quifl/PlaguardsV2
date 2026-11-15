@@ -484,48 +484,6 @@ def in_code(found, text: str, start: int, end: int) -> bool:
     return any(lo <= start and end <= hi for lo, hi in _subexpressions(text, lit_start, lit_end))
 
 
-class PsCharCodes(Pass):
-    """`[char]104`, `[char](72+1)`, `[char[]](104,105) -join ''` -> a literal,
-    where the call is code. `iex 'Write-Host ([char]104)'` holds it in a
-    string the child layer reads."""
-
-    id = "ps.char_codes"
-    kind = Kind.FOLD
-    languages = Lang.PS_LIKE
-    replaces = ("legacy.ps.resolve_char_codes",)
-    label = "resolved [char] code point(s)"
-
-    def apply(self, text, ctx):
-        if "[char" not in text.lower():
-            return PassResult()
-        count = 0
-
-        for pattern, array in ((PlagDeobfus._CHAR_ARRAY_RE, True), (PlagDeobfus._CHAR_PAREN_RE, False),
-                               (PlagDeobfus._CHAR_SINGLE_RE, False)):
-            found = PlagLiteral.scan(text, PS)
-
-            def repl(m: re.Match, found=found, source=text, array=array) -> str:
-                nonlocal count
-                if not in_code(found, source, m.start(), m.end()):
-                    return m.group(0)
-                try:
-                    if array:
-                        if m.group("sep") and not _literal_group(found, m, "sep"):
-                            return m.group(0)
-                        chars = [PlagDeobfus._code_to_char(c.strip()) for c in m.group("codes").split(",")]
-                        sep = PlagDeobfus._unescape_ps_string(m.group("sep")) if m.group("sep") else ""
-                        value = sep.join(chars)
-                    else:
-                        value = PlagDeobfus._code_to_char(m.group(1))
-                except (ValueError, OverflowError):
-                    return m.group(0)
-                count += 1
-                return PlagDeobfus._make_ps_literal(value)
-
-            text = pattern.sub(repl, text)
-        return PassResult(text, records=[Record(self.label, f"{count} value(s)")]) if count else PassResult()
-
-
 def _literal_group(found, m: re.Match, group: str) -> bool:
     k = bisect.bisect_left(found.starts, m.start(group))
     return k < len(found.literals) and found.literals[k][0] == m.start(group) and found.literals[k][1] == m.end(group)
@@ -546,49 +504,42 @@ class PsConcat(Pass):
     literals = "concat"
     label = "folded literal string concatenation"
     _PLUS_RE = re.compile(r"\s*\+\s*")
+    # What binds tighter than `+` in PowerShell, measured on 5.1: an index or a member on the second literal
+    # (`'a' + 'bcd'[1]` is `ac`), `*`, `/`, `%`, `-f`, `..`, and the comma (`'ht'+'tp','x'+'y'` is `http xy`).
+    _TIGHTER_AFTER_RE = re.compile(r"[ \t]*(?:[\[.*/%,]|::|-f\b)", re.IGNORECASE)
+    # ... and in front of a chain of literals: the same operators, a cast (`[int]'1' + '2'` is 3), the unary
+    # operators, and a `+` or `-` whose left operand is not a literal (`5 + '1' + '2'` is 8, and an array on
+    # the left would get two elements, not one).
+    _TIGHTER_BEFORE_RE = re.compile(r"(?:[\]*/%,!.+\-]|-(?:f|join|split|c?i?split|not|bnot))[ \t]*$", re.IGNORECASE)
+
+    def _clean_heads(self, text: str, spans) -> list:
+        """For each literal: is the chain of `literal + literal + ...` it belongs to free of a tighter operator
+        in front of its first literal?"""
+        clean, head = [], True
+        for i, (start, _end) in enumerate(spans):
+            if i == 0 or self._PLUS_RE.fullmatch(text, spans[i - 1][1], start) is None:
+                head = self._TIGHTER_BEFORE_RE.search(text, max(0, start - 16), start) is None
+            clean.append(head)
+        return clean
 
     def apply(self, text, ctx):
         if "+" not in text:
             return PassResult()
         spans = PlagLiteral.ps_spans(text)
+        clean = self._clean_heads(text, spans)
         edits, i = [], 0
         while i + 1 < len(spans):
             (first_start, first_end), (second_start, second_end) = spans[i], spans[i + 1]
             first, second = text[first_start:first_end], text[second_start:second_end]
             if (self._PLUS_RE.fullmatch(text, first_end, second_start) is None
-                    or (first[0] == '"' and "$" in first) or (second[0] == '"' and "$" in second)):
+                    or (first[0] == '"' and "$" in first) or (second[0] == '"' and "$" in second)
+                    or not clean[i] or self._TIGHTER_AFTER_RE.match(text, second_end)):
                 i += 1
                 continue
             joined = PlagDeobfus._unescape_ps_string(first) + PlagDeobfus._unescape_ps_string(second)
             edits.append((first_start, second_end, PlagDeobfus._make_ps_literal(joined)))
             i += 2
         return _result(text, edits, self.label, f"{len(edits)} pair(s)")
-
-
-class PsIndex(Pass):
-    """`'abc'[1]` -> `'b'`."""
-
-    id = "ps.index"
-    kind = Kind.FOLD
-    languages = Lang.PS_LIKE
-    replaces = ("legacy.ps.resolve_string_indexing",)
-    label = "resolved literal string indexing"
-    _INDEX_RE = re.compile(r"\s*\[\s*(-?\d+)\s*\]")
-
-    def apply(self, text, ctx):
-        if "[" not in text:
-            return PassResult()
-        edits = []
-        for start, end in PlagLiteral.ps_spans(text):
-            m = self._INDEX_RE.match(text, end)
-            if m is None:
-                continue
-            try:
-                char = PlagDeobfus._unescape_ps_string(text[start:end])[int(m.group(1))]
-            except IndexError:
-                continue
-            edits.append((start, m.end(), PlagDeobfus._make_ps_literal(char)))
-        return _result(text, edits, self.label, f"{len(edits)} index(es)")
 
 
 class PsFormat(Pass):
@@ -646,38 +597,6 @@ class PsFormat(Pass):
                 edits.append((start, tail.end(), PlagDeobfus._make_ps_literal(result)))
             k = last + 1
         return _result(text, edits, self.label, f"{placeholders} placeholder(s)")
-
-
-class PsBxor(Pass):
-    """`[char](104 -bxor 5)` -> a literal, where the call is code."""
-
-    id = "ps.bxor"
-    kind = Kind.FOLD
-    languages = Lang.PS_LIKE
-    replaces = ("legacy.ps.resolve_bxor",)
-    label = "resolved literal -bxor char code(s)"
-
-    def apply(self, text, ctx):
-        if "bxor" not in text.lower():
-            return PassResult()
-        found = PlagLiteral.scan(text, PS)
-        count = 0
-
-        def repl(m: re.Match) -> str:
-            nonlocal count
-            if not in_code(found, text, m.start(), m.end()):
-                return m.group(0)
-            try:
-                a = int(m.group(1), 16) if m.group(1).lower().startswith("0x") else int(m.group(1))
-                b = int(m.group(2), 16) if m.group(2).lower().startswith("0x") else int(m.group(2))
-                char = chr(a ^ b)
-            except (ValueError, OverflowError):
-                return m.group(0)
-            count += 1
-            return PlagDeobfus._make_ps_literal(char)
-
-        new = PlagDeobfus._BXOR_RE.sub(repl, text)
-        return PassResult(new, records=[Record(self.label, f"{count} value(s)")]) if count else PassResult()
 
 
 _ESCAPED_SUBEXPR_RE = re.compile(r"(?<!`)((?:``)*`)\$\(")
@@ -765,10 +684,7 @@ def vbs_replacements() -> dict[str, list[Pass]]:
 
 def ps_replacements() -> dict[str, list[Pass]]:
     return {
-        "legacy.ps.resolve_char_codes": [PsCharCodes()],
-        "legacy.ps.resolve_bxor": [PsBxor()],
         "legacy.ps.fold_string_concatenation": [PsConcat()],
-        "legacy.ps.resolve_string_indexing": [PsIndex()],
         "legacy.ps.fold_format_operator": [PsFormat()],
         "legacy.ps.strip_junk_backticks": [PsBackticks()],
         "legacy.ps.fold_subexpressions": [PsSubexpressions()],

@@ -15,7 +15,7 @@ from __future__ import annotations
 import bisect
 import re
 
-from . import PlagEval
+from . import PlagBinding, PlagEval
 
 # A group has to look like it might reduce to something before it is worth
 # handing to the evaluator; this keeps the pass off ordinary code.
@@ -40,6 +40,16 @@ def _as_literal(value: str) -> str:
     for char, escape in _CONTROL_ESCAPES.items():
         out = out.replace(char, escape)
     return '"' + out + '"'
+
+
+# `$name` and `$scope:name` need no braces; `${a b}` does.
+_PLAIN_NAME_RE = re.compile(r"(?:[A-Za-z_]\w*:)?[A-Za-z_]\w*")
+
+
+def _is_char(value) -> bool:
+    """A [char]: written as a string literal it would be a String, which PowerShell reads differently
+    (`[char]118 -eq 118` is True, `'v' -eq 118` is False; `5 + [char]49` is 54, `5 + '1'` is 6)."""
+    return isinstance(value, PlagEval.Char)
 
 
 def _string_spans(text: str) -> list[tuple[int, int]]:
@@ -210,7 +220,7 @@ def fold_expressions(text: str, variables: dict | None = None):
         at = start - 1 if start and prev == "@" else start
         inner = ("@" if at < start else "") + window[:end_rel]
         value = PlagEval.evaluate(inner, variables)
-        if not isinstance(value, str) or not value:
+        if not isinstance(value, str) or not value or _is_char(value):
             continue
         literal = _as_literal(value)
         if literal == inner:
@@ -294,16 +304,21 @@ def fold_assignments(text: str):
     rewritten: list[str] = []
     folded = 0
 
+    extended = PlagEval.is_extended()
     for statement, name, value, variables, separator in PlagTrace.walk(text):
         replacement = statement
         if name is not None and isinstance(value, str) and value:
-            rebuilt = f"${name} = {_as_literal(value)}"
+            target = f"${name}" if not extended or _PLAIN_NAME_RE.fullmatch(name) else f"${{{name}}}"
+            # A character stays a character: `[char]'i'`, not the string `'i'`.
+            rebuilt = f"{target} = {'[char]' if _is_char(value) else ''}{_as_literal(str(value))}"
             if rebuilt != statement:
                 replacement, folded = rebuilt, folded + 1
         elif name is None and statement:
             # Not an assignment - but its arguments may still reduce now that
-            # the variables around it are known.
-            reduced, changed, _detail = fold_expressions(statement, variables)
+            # the variables around it are known. A statement with a block in it may run
+            # later or again, so it is folded with the variables nothing else writes.
+            known = variables.inside_blocks() if extended and PlagBinding.writes_in(statement).block else variables
+            reduced, changed, _detail = fold_expressions(statement, known)
             if changed:
                 replacement, folded = reduced, folded + 1
         # The script's own separators go back in: rejoining with newlines would

@@ -360,6 +360,7 @@ def _common_suffix(a: str, b: str, limit: int) -> int:
     return lo
 
 
+@lru_cache(maxsize=2)        # the literal gate and the leak gate ask about the same pair
 def _hunks(before: str, after: str) -> list:
     """The changed regions as (before_start, before_end, after_start,
     after_end). Texts with the same number of lines are compared line by

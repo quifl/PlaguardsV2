@@ -12,8 +12,8 @@ import sqlite3
 import time
 from itertools import accumulate
 
-from . import (PlagConfig, PlagDeobfus, PlagEncode, PlagEval, PlagGeo, PlagGrep, PlagIntel, PlagLayered, PlagRouter,
-               PlagTrace)
+from . import (PlagBinding, PlagConfig, PlagDeobfus, PlagEncode, PlagEval, PlagGeo, PlagGrep, PlagIngredients, PlagIntel,
+               PlagLayered, PlagRouter, PlagTrace)
 from . import PlagStore
 from .PlagArtifact import DEFAULT_LIMITS, Lang
 
@@ -32,6 +32,8 @@ class Extracted:
     suppressed: list = dataclasses.field(default_factory=list)
     # Layered only: original-only indicators the fragment search ran out of budget before checking.
     unchecked_fragments: int = 0
+    # Layered only: layers the run's time budget ended before (their indicators were not extracted).
+    unscanned_layers: int = 0
 
 
 def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = None,
@@ -58,27 +60,56 @@ def deobfuscate(text: str, pipeline: str | None = None, max_depth: int | None = 
 
 
 # Stages that start a new process and so do not see the parent's variables.
-_NEW_PROCESS_EDGES = ("-EncodedCommand", "-Command")
+_NEW_PROCESS_EDGES = PlagBinding.NEW_PROCESS_EDGES
 _MARKER_RE = re.compile(r"<<layer (\d+)>>")
 
 
-def _scope_states(layered) -> dict[int, dict]:
+def _in_process_children(layered) -> dict[int, list]:
+    """Each PowerShell layer's PowerShell children that run in its own scope (not a new powershell.exe)."""
+    by_parent: dict[int, list] = {}
+    for art in layered.artifacts[1:]:
+        by_parent.setdefault(art.parent_id, []).append(art)
+    return {parent.id: [c for c in by_parent.get(parent.id, ())
+                        if parent.language in Lang.PS_LIKE and c.language in Lang.PS_LIKE
+                        and c.edge_detail not in _NEW_PROCESS_EDGES and isinstance(parent.final, str)]
+            for parent in layered.artifacts}
+
+
+def _child_effects(layered) -> dict[int, set]:
+    """The variables each layer may change in the script that runs it, its own nested layers included: what a
+    parent has to forget after the statement that runs the layer. "*" stands for a variable it cannot name."""
+    children = _in_process_children(layered)
+    effects: dict[int, set] = {}
+    for art in reversed(layered.artifacts):
+        names: set = set()
+        if art.language not in Lang.PS_LIKE or art.edge_detail in _NEW_PROCESS_EDGES:
+            effects[art.id] = names                 # another interpreter or another process: not this script's variables
+            continue
+        if isinstance(art.final, str):
+            writes = PlagBinding.writes_in(art.final)
+            names |= writes.names
+            # Invoke-Expression of a layer is that layer, which is read below; anything else it runs is not known.
+            if writes.wild or (writes.opaque and not writes.explained):
+                names.add("*")
+        for child in children.get(art.id, ()):
+            names |= effects.get(child.id, set())
+        effects[art.id] = names
+    return effects
+
+
+def _scope_states(layered, effects=None) -> dict[int, dict]:
     """The variables each in-process PowerShell stage starts from: its
     parent's, as they stand at the statement that runs it (`iex` of a literal,
     a decoded script). A nested powershell -enc / -Command starts empty."""
     states: dict[int, dict] = {}
-    by_parent: dict[int, list] = {}
-    for art in layered.artifacts[1:]:
-        by_parent.setdefault(art.parent_id, []).append(art)
+    in_process = _in_process_children(layered)
     for parent in layered.artifacts:
-        children = [c for c in by_parent.get(parent.id, ())
-                    if parent.language in Lang.PS_LIKE and c.language in Lang.PS_LIKE
-                    and c.edge_detail not in _NEW_PROCESS_EDGES and isinstance(parent.final, str)]
+        children = in_process.get(parent.id, [])
         if not children:
             continue
         wanted = {c.id for c in children}
         before = dict(states.get(parent.id, {}))
-        for statement, _name, _value, variables, _sep in PlagTrace.walk(parent.final, states.get(parent.id)):
+        for statement, _name, _value, variables, _sep in PlagTrace.walk(parent.final, states.get(parent.id), effects):
             for m in _MARKER_RE.finditer(statement):
                 child_id = int(m.group(1))
                 if child_id in wanted and child_id not in states:
@@ -87,33 +118,58 @@ def _scope_states(layered) -> dict[int, dict]:
     return states
 
 
-def extract(deob, layered=None) -> Extracted:
+# One time budget covers a whole run. Reading the layers gets this share of it; extracting indicators runs
+# until the budget ends, and always reads the first layer, so a run that timed out still reports.
+DEOBFUSCATION_SHARE = 0.8
+
+
+def extract(deob, layered=None, deadline: float | None = None) -> Extracted:
     """Trace variables and scan for indicators: once for the legacy result,
     once per layer for a layered one. An indicator belongs to the layer whose
     scan produced it, the deepest whose own text holds it when several did;
-    a stage run in its parent's scope is traced with the parent's variables."""
+    a stage run in its parent's scope is traced with the parent's variables.
+    Past `deadline` (time.monotonic) no further layer is scanned."""
     if layered is None:
         traced = PlagTrace.trace(deob.deobfuscated)
         findings = PlagGrep.scan(deob.original, deob.deobfuscated, PlagTrace.enrichment_text(traced))
         return Extracted(findings, traced.variables, list(traced.revealed_strings))
+    # The variables are traced as the layered run folded the text, with the same evaluator, so the resolved
+    # table and the readable script cannot disagree about a value.
+    with PlagEval.extended():
+        return _extract_layered(layered, deadline)
 
-    states = _scope_states(layered)
+
+def _extract_layered(layered, deadline: float | None = None) -> Extracted:
+    effects = _child_effects(layered)
+    states = _scope_states(layered, effects)
     groups, variables, revealed = [], {}, []
+    partial: set = set()
     revealed_seen: set = set()
     producers: dict[tuple[str, str], list] = {}
     sources: dict[tuple[str, str], set] = {}
+    unscanned = 0
     for art in layered.artifacts:
         if isinstance(art.content, bytes):
             continue
+        if deadline is not None and art.id > 1 and time.monotonic() > deadline:
+            unscanned += 1
+            if unscanned == 1:
+                layered.limits_hit.append({"limit": "time_budget", "artifact_id": art.id,
+                                           "detail": "indicator extraction stopped here: the run's time budget ended"})
+            continue
         inherited = states.get(art.id)
         with PlagEval.work_budget(len(art.final)):
-            traced = PlagTrace.trace(art.final, inherited)
+            traced = PlagTrace.trace(art.final, inherited, effects)
         if inherited:
             # The parent's values were scanned with the parent; keep what this layer made.
-            traced.variables = {k: v for k, v in traced.variables.items() if inherited.get(k) != v}
+            traced.variables = {k: v for k, v in traced.variables.items()
+                                if inherited.get(PlagBinding.normalize(k)) != v}
         found_in: dict = {}
-        group = PlagGrep.scan(art.content, art.final, PlagTrace.enrichment_text(traced),
-                              sources_out=found_in, trim_escapes=True)
+        # The pieces a value is built from are blanked for the scan: they are not values the script uses.
+        masked = PlagIngredients.mask(art.final, art.content, art.language)
+        partial |= masked.partial
+        group = PlagGrep.scan(art.content, masked.text, PlagTrace.enrichment_text(traced, masked.hidden),
+                              sources_out=found_in, trim_escapes=True, signature_blocks=True)
         for key, labels in found_in.items():
             sources.setdefault(key, set()).update(labels)
         groups.append(group)
@@ -141,8 +197,8 @@ def extract(deob, layered=None) -> Extracted:
                       else min(arts, key=lambda a: (a.depth, a.id)))
         f.layer = layered.layer_path(chosen.id)
     unchecked: list = []
-    findings, suppressed = _drop_fragments(findings, sources, unchecked)
-    return Extracted(findings, variables, revealed, suppressed, sum(unchecked))
+    findings, suppressed = _drop_fragments(findings, sources, unchecked, partial)
+    return Extracted(findings, variables, revealed, suppressed, sum(unchecked), unscanned)
 
 
 # Indicators of one family can be pieces of each other; an address is never a piece of a name.
@@ -180,7 +236,15 @@ class _Wholes:
         return self.group[bisect.bisect_right(self.starts, at) - 1], at + len(needle)
 
 
-def _drop_fragments(findings: list, sources: dict, unchecked_out: list | None = None) -> tuple[list, list]:
+def _spellings(value: str) -> list:
+    """`value`, and what it is once the escape characters of cmd.exe and PowerShell are taken out: a caret or a
+    backtick inside a URL is how the script spells it, not part of it."""
+    plain = value.replace("^", "").replace("`", "")
+    return [value] if plain == value else [value, plain]
+
+
+def _drop_fragments(findings: list, sources: dict, unchecked_out: list | None = None,
+                    partial: frozenset = frozenset()) -> tuple[list, list]:
     """Pieces of a split indicator, taken out of the findings.
 
     The original text of each layer is scanned too, so `'http://ex' + 'ample.com'`
@@ -204,17 +268,33 @@ def _drop_fragments(findings: list, sources: dict, unchecked_out: list | None = 
     for f in findings:
         family = _FAMILY.get(f.type)
         labels = sources.get((f.type, f.value.lower()))
-        if family is None or not labels or labels - {"original"} or family not in wholes:
+        if family is None or not labels or labels - {"original"}:
             kept.append(f)
+            continue
+        if family not in wholes:
+            if (f.type, f.value.lower()) in partial:
+                suppressed.append({"type": f.type, "value": f.value, "fragment_of": "", "layer_path": f.layer or "1",
+                                   "unresolved": True})
+            else:
+                kept.append(f)
             continue
         if budget <= 0:
             unchecked += 1
             kept.append(f)
             continue
-        parent, read = wholes[family].parent_of(f.value.lower())
-        budget -= read
+        parent = None
+        for spelling in _spellings(f.value.lower()):
+            parent, read = wholes[family].parent_of(spelling)
+            budget -= read
+            if parent is not None:
+                break
         if parent is None:
-            kept.append(f)
+            if (f.type, f.value.lower()) in partial:
+                # The operand of a construction that did not resolve: an unfinished value, listed, never looked up.
+                suppressed.append({"type": f.type, "value": f.value, "fragment_of": "", "layer_path": f.layer or "1",
+                                   "unresolved": True})
+            else:
+                kept.append(f)
             continue
         suppressed.append({"type": f.type, "value": f.value, "fragment_of": parent.value,
                            "layer_path": f.layer or "1"})
@@ -274,11 +354,13 @@ def run_analysis(
     started_at = time.time()
     pipeline = pipeline or DEFAULT_PIPELINE
 
-    deob, layered = deobfuscate(text, pipeline, max_depth, filename, max_run_seconds)
+    deadline = time.monotonic() + max_run_seconds if max_run_seconds is not None else None
+    share = max_run_seconds * DEOBFUSCATION_SHARE if max_run_seconds is not None else None
+    deob, layered = deobfuscate(text, pipeline, max_depth, filename, share)
 
     # Statically resolve variable values so IOCs assembled at runtime
     # (concatenation, base64, -join/-split/-replace) become visible.
-    found = extract(deob, layered)
+    found = extract(deob, layered, deadline)
     findings = found.findings
 
     pass_log = list(deob.pass_log)
@@ -295,9 +377,15 @@ def run_analysis(
     if found.suppressed:
         pass_log.append(
             f"Fragments: {len(found.suppressed)} piece(s) of a split indicator left out of the findings "
-            f"and never looked up: " + ", ".join(f"{s['value']} (of {s['fragment_of']})"
-                                                 for s in found.suppressed[:6])
+            f"and never looked up: " + ", ".join(
+                f"{s['value']} (of {s['fragment_of']})" if s["fragment_of"] else f"{s['value']} (unfinished: the rest "
+                f"is not known statically)" for s in found.suppressed[:6])
             + (" ..." if len(found.suppressed) > 6 else "")
+        )
+    if found.unscanned_layers:
+        pass_log.append(
+            f"Time budget reached during indicator extraction: {found.unscanned_layers} layer(s) were not scanned, "
+            f"so the findings are partial"
         )
     if found.unchecked_fragments:
         pass_log.append(
