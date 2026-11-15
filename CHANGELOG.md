@@ -5,6 +5,70 @@ this repository.
 
 ## Unreleased: Review round 4
 
+### Engine: a value is reported only when PowerShell would produce it
+
+These apply to the layered engine (the default). `--legacy-pipeline` is kept
+for comparison and still has the defects below. Every value in this section
+was measured on Windows PowerShell 5.1, and the engine is now held to 12,400
+generated expressions and statement lists that real PowerShell answered: it
+agrees on 10,453, declines 1,947, and is wrong on none.
+
+- **Compound writes are followed.** `$s = 'http:'; $s += '//t49.e'; $s = $s +
+  'xample.invalid/p'` used to resolve to `http:xample.invalid/p` and report the
+  domain `xample.invalid`. `+=`, `-=`, `*=`, `++` and `--` now change the value
+  the way PowerShell does, and any other write (a loop variable, an element or
+  member assignment, `[ref]`, `-OutVariable`, a method that changes a
+  collection, code a stage runs) makes the engine forget the variable instead
+  of keeping a stale value.
+- **A value replaces a name only where the name is read.** `foreach ($i in
+  1..3)` became `foreach ('0' in 1..3)`, a parameter became `function
+  Get-It('http://a.example.invalid')`, a JScript accumulator became `"" +=
+  "ab"`, and a VBScript assignment target became a string. Propagation in
+  PowerShell, JScript and VBScript now needs one static assignment at the top
+  level, before the read, with the name never a parameter, loop variable,
+  catch variable or function name; a new gate rejects any step that would put
+  a value where a name is bound.
+- **The evaluator answers for the whole expression or not at all.** It used to
+  return the value of a prefix: `-join $v` gave the first element, `'abc' -eq
+  'abc'` gave `abc`. It now follows PowerShell's operator order and operand
+  types: `65 + 2 -bxor 7` is 68, `'{0}' -f 1 + 2` is `12`, `1 -shl 3 + 1` is
+  16, `5 + '3'` is 8, a comparison is a boolean, a comma list is an array, a
+  pipeline takes the whole list, `[int[]]` and `[char[]]` convert each element,
+  and `"$($a)${b}"` is read as PowerShell reads it. What PowerShell refuses
+  (`1 + 2 + 'a'`) stays as written.
+- **A character stays a character.** `[char]118 -eq 118` is True and `'v' -eq
+  118` is False; `5 + [char]49` is 54 and `5 + '1'` is 6. A `[char]` cast or an
+  indexed literal is written as a string only inside string concatenation or
+  behind `[string]`; a variable holding one is shown as `$c = [char]'m'`.
+  `+` no longer reaches past an index, a comma, `-f`, `*` or a cast
+  (`'a' + 'bcd'[1]` is `ac`, `[int]'1' + '2'` is 3), and `[string]` is dropped
+  only in front of a string literal.
+- **The pieces of a built value are not indicators.** `http://cdn.examp`,
+  `le.invalid` and `http://t4` were reported and looked up when a script kept
+  the halves of a URL in variables, grew a string with `+=`, joined an array,
+  spelled a URL with carets, or joined a literal to something unknown. They
+  are now left out, listed under `suppressed_fragments` (with `unresolved`
+  when the rest of the value is not known), and never sent to a provider. A
+  host that ends in a known top-level domain survives an unresolved join
+  (`'http://c2.example.com' + $path`), and a variable that is never read keeps
+  its value.
+- **A signed script is no longer a wall of findings.** Each line of an
+  Authenticode signature block was a "Base64 blob": a 14 KB stock script gave
+  219 findings. The block is recognised in PowerShell, JScript, VBScript and
+  WSF files, left out of the blob and indicator scans and of the recipe
+  search, and reported once with the signer, issuer, serial number, validity
+  and time stamp the certificate states. Nothing is verified, and the finding
+  says so. On 50 stock Windows scripts: 6,321 signature-line findings became 0.
+- **Small PowerShell function files are read as PowerShell.** Five of fifty
+  stock scripts were routed as JScript because `function Name(` is all they
+  contain.
+- **One time budget covers the whole run.** It used to stop deobfuscation
+  only; extraction then scanned every layer however long it took. Reading the
+  layers now gets 80% of the budget and indicator extraction ends with it; the
+  first layer is always scanned, and the run notes say how many were not.
+- **The resolved-variables table and the readable script agree**: both come
+  from the same evaluator.
+
 ### Security
 
 - **The dashboard listens on this computer only, unless you say otherwise.**

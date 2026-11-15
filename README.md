@@ -183,6 +183,16 @@ each recipe opens in CyberChef unchanged.
 - Signatures for download cradles, in-memory execution, living-off-the-land
   binaries, persistence, AMSI references and hidden windows, each tagged with
   its MITRE ATT&CK technique.
+- For a signed script, one finding with the signer, issuer, serial number,
+  validity and time stamp its Authenticode block states. The block is left out
+  of every other scan. PlaguardsV2 reads the certificate; it does not verify
+  the signature or the chain, and the finding is not a statement about trust.
+
+A value is reported only when it is whole. The pieces a script builds a value
+from (`http://cdn.examp` and `le.invalid` kept in two variables, the stages of
+a string that grows by `+=`) and the operands of a construction that could not
+be resolved (`'http://t4' + $x`) are left out of the findings, listed under
+`suppressed_fragments` in the JSON and in the run notes, and never looked up.
 
 ## Using the dashboard
 
@@ -221,10 +231,16 @@ python plaguardsv2-cli.py analyze <path|->     # a file, or '-' (or nothing) for
     --explain                                  # print the layer tree and its provenance JSON
     --max-depth N                              # deepest layer to open (default 12)
     --time-budget SECONDS                      # stop reading layers after this long (default: no limit)
-    --legacy-pipeline                          # use the previous single-text engine
+    --legacy-pipeline                          # the previous single-text engine, kept for comparison
 
 python plaguardsv2-cli.py list                 # show past analyses
 ```
+
+`--legacy-pipeline` is the engine PlaguardsV2 had before layers. It is kept so
+two results can be compared, and it is frozen: it follows only plain
+assignments (not `+=` or `++`), puts a variable's value into parameter lists
+and loop headers, and answers with the first part of an expression it cannot
+read whole. Use the default engine for triage.
 
 ## Optional setup
 
@@ -296,7 +312,7 @@ a large upload from tying up a worker:
 
 | Setting (env var or `.env`) | Default | What it does |
 |---|---|---|
-| `PLAGUARDSV2_MAX_RUN_SECONDS` | 120 | Time one file's deobfuscation may take. When it is spent no further layer is opened and the result is marked partial. |
+| `PLAGUARDSV2_MAX_RUN_SECONDS` | 120 | Time one file's analysis may take. Reading the layers gets 80% of it: when that is spent no further layer is opened and the result is marked partial. Indicator extraction ends with the budget; the first layer is always scanned, and the run notes say how many layers were not. |
 | `PLAGUARDSV2_REQUEST_BUDGET_SECONDS` | 240 | Time one upload may spend starting files. A file that cannot start in time is stored as *skipped* with the reason, and the batch is marked *partial*; upload those again in a smaller batch. |
 | `PLAGUARDSV2_WORKER_TIMEOUT` | 300 | How long gunicorn lets a worker stay silent before killing it. Keep it above the request budget. |
 
