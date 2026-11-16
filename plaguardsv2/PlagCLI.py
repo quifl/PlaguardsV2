@@ -168,9 +168,12 @@ def _print_summary(result: dict) -> None:
             color = VERDICT_COLOR.get(r.get("verdict"), "white")
             intel_bits.append(f"{source}={click.style(r.get('verdict'), fg=color)}")
         intel_str = " ".join(intel_bits) if intel_bits else "intel=not_checked"
+        # What the script uses the value for, and a warning where the scanner doubts it is an indicator at all.
+        notes = (f' role="{f.role}"' if getattr(f, "role", "") else "") + (
+            " confidence=low" if getattr(f, "confidence", "") == "low" else "")
         click.echo(
             f"[{click.style(f.severity.upper(), fg=sev_color)}] "
-            f"{f.type:<11} {PlagSanitize.visible(f.value)[:60]:<60} mitre={mitre} {intel_str}"
+            f"{f.type:<11} {PlagSanitize.visible(f.value)[:60]:<60} mitre={mitre}{notes} {intel_str}"
         )
 
 

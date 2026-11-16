@@ -13,25 +13,21 @@ import ipaddress
 import re
 from dataclasses import dataclass, field
 
-from . import PlagEncode, PlagMagic, PlagSignature
+from . import (
+    PlagEncode,
+    PlagEndpoints,
+    PlagHostRules,
+    PlagMagic,
+    PlagRegistryKeys,
+    PlagRoles,
+    PlagSignature,
+    PlagTlds,
+    PlagTokenRules,
+)
 from .PlagRules import SIGNATURES
 
-COMMON_TLDS = {
-    "com", "net", "org", "info", "biz", "io", "co", "us", "uk", "de", "fr",
-    "ru", "cn", "jp", "kr", "in", "br", "au", "ca", "nl", "se", "no", "fi",
-    "dk", "pl", "es", "it", "ch", "at", "be", "cz", "gr", "pt", "ro", "hu",
-    "tr", "ua", "za", "mx", "ar", "cl", "id", "my", "sg", "ph", "vn", "th",
-    "nz", "ie", "il", "sa", "ae", "eg", "ng", "ke", "pk", "bd", "xyz", "top",
-    "club", "online", "site", "shop", "app", "dev", "cloud", "icu", "vip",
-    "pw", "tk", "ml", "ga", "cf", "gq", "cc", "tv", "me", "link", "live",
-    "world", "win", "name", "mobi", "asia", "gov", "edu",
-    "mil", "int", "store", "tech", "space", "website", "fun", "host",
-    "press", "email", "download", "stream", "party", "science", "work",
-    "monster", "rest", "sbs", "lol",
-    # RFC 2606 / 6761 reserved names never resolve and fill safe samples, so
-    # they are surfaced rather than dropped.
-    "invalid", "example", "test", "localhost", "local", "internal",
-}
+# The endings a dotted name may have without any other evidence (see PlagTlds for the other tiers).
+COMMON_TLDS = PlagTlds.COMMON
 
 _IPV4_RE = re.compile(
     r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
@@ -41,7 +37,7 @@ _IPV4_RE = re.compile(
 _DOMAIN_RE = re.compile(
     r"\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.){1,16}[a-zA-Z]{2,24}\b"
 )
-_URL_RE = re.compile(r"\b(?:https?|ftp)://[^\s'\"<>)\]}]+", re.IGNORECASE)
+_URL_RE = re.compile(r"\b(?:" + PlagEndpoints.SCHEMES + r")://[^\s'\"<>)\]}]+", re.IGNORECASE)
 # Label classes exclude the dot, so a dotted run with no TLD cannot
 # backtrack over every dot.
 _EMAIL_RE = re.compile(
@@ -65,9 +61,6 @@ _USER_AGENT_RE = re.compile(
     # Or a bare product token like "EVILBOT/1.0". The lookbehind keeps it
     # from matching a version fragment inside a URL path.
     r"|(?<![\w/.])[A-Za-z][A-Za-z0-9._-]{2,40}/\d+(?:\.\d+)+"
-)
-_REGISTRY_RE = re.compile(
-    r"\b(?:HKLM|HKCU|HKCR|HKU|HKCC|HKEY_[A-Z_]+)[\\/][^\s\"'\n,;)]{3,200}"
 )
 _MUTEX_RE = re.compile(r"\b(?:Global|Local)\\[A-Za-z0-9_.\-{}]{3,100}")
 # A truncated hash (a prefix pasted into a rule or note) is still worth
@@ -173,6 +166,21 @@ class Finding:
     intel: dict = field(default_factory=dict)
     # Layered pipeline only: the artifact path ("1/2/3") the indicator was found in.
     layer: str = ""
+    # How sure the scanner is that this is an indicator at all: "high" (the text says so: a URL, a socket
+    # call, a network command), "medium" (the shape alone), "low" (probably something else). Low is never looked up.
+    confidence: str = "medium"
+    # An unfinished value (a URL with a part the script fills in at run time). Never looked up.
+    partial: bool = False
+    # Which texts produced it: "resolved" (a traced variable value), "deobfuscated", "original".
+    sources: list[str] = field(default_factory=list)
+    # First line it is on, 1-based, in the deobfuscated text when that is one of the sources, else in the
+    # original; 0 when only a resolved value holds it.
+    line: int = 0
+    occurrences: int = 1
+    # Layered pipeline only: the steps from the input to the layer that holds it.
+    how: str = ""
+    # What the script uses it for ("download source", "persistence key"), "" when the text does not show it.
+    role: str = ""
 
 
 def refang(text: str) -> str:
@@ -278,7 +286,7 @@ def _artefact_name(match: re.Match) -> str | None:
 
 # Types whose values are network-reachable and so should be neutralised
 # before they end up in a shareable document.
-_DEFANGABLE = {"ip", "ip_port", "ipv6_port", "domain", "url", "email"}
+_DEFANGABLE = {"ip", "ip_port", "ipv6_port", "domain", "url", "email", "onion_address", "url_template"}
 
 # Types separated by colons, not dots: bracketing dots does nothing to IPv6,
 # so these take the `[:]` form `_REFANG_RULES` already undoes.
@@ -326,7 +334,7 @@ def defang_text(text: str) -> str:
                           (_DOMAIN_RE, "domain")):
         for m in pattern.finditer(text):
             value = m.group(0)
-            if kind == "domain" and not _valid_domain(value):
+            if kind == "domain" and not _defang_as_domain(text, m.start(), m.end()):
                 continue
             if kind == "ipv6" and not _valid_ipv6(value):
                 continue
@@ -387,8 +395,17 @@ def _context(text: str, start: int, end: int, radius: int = 40) -> str:
 
 
 def _valid_domain(match: str) -> bool:
-    tld = match.rsplit(".", 1)[-1].lower()
-    return tld in COMMON_TLDS
+    """A value on its own (the lookup form, a provider answer): any delegated ending makes it a domain."""
+    return PlagTlds.tier(match.rsplit(".", 1)[-1]) is not None
+
+
+def _defang_as_domain(text: str, start: int, end: int) -> bool:
+    """Free text is defanged wherever a reader could click: every name with a common ending, and a name with
+    any other delegated ending unless the text around it shows a property or a file in a path."""
+    tier = PlagTlds.tier(text[start:end].rsplit(".", 1)[-1])
+    if tier is None or tier == PlagTlds.COMMON_TIER:
+        return tier is not None
+    return PlagHostRules.plausible(text, start, end)
 
 
 def classify_value(value: str) -> str | None:
@@ -624,8 +641,27 @@ def _mask_construction_inputs(text: str) -> str:
     return _CONSTRUCTION_INPUT_RE.sub(repl, text)
 
 
+_CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
+# How many places of one text are read for the use of a value before it is only counted.
+_ROLE_ATTEMPTS = 4
+_SOCKET_WORDS = ("client", "connect", "endpoint", "/dev/", "-computername", "-remoteaddress")
+
+
+def _may_hold_socket(lowered: str) -> bool:
+    return any(word in lowered for word in _SOCKET_WORDS)
+
+
+_SCRIPT_FAMILIES = {"javascript": "js", "vbscript": "vbs"}
+_ONION_NOTE = ("A Tor onion service name (version 3). It resolves only inside Tor, so no reputation "
+               "provider is asked about it.")
+_TEMPLATE_NOTE = ("A URL with a part the script fills in at run time. The finished address is not known "
+                  "statically, so it is listed and never looked up.")
+_PIPE_NOTE = ("A named pipe: a channel between processes, on this machine or over SMB. Implants often use a "
+              "fixed pipe name, so the name is worth hunting for.")
+
+
 def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict | None = None,
-         trim_escapes: bool = False, signature_blocks: bool = False) -> list[Finding]:
+         trim_escapes: bool = False, signature_blocks: bool = False, language: str = "") -> list[Finding]:
     """Scan the original and deobfuscated text, plus (optionally) the block
     of statically resolved variable values produced by PlagTrace - that is
     where IOCs assembled from concatenation/encoding finally become
@@ -636,19 +672,60 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
     It changes nothing in the result. `trim_escapes` ends a URL before the
     backslash an escaped quote leaves behind (`'http://a.example\\'`); the
     layered pipeline asks for it, the legacy one does not. `signature_blocks` (layered only) leaves
-    each Authenticode signature block out of every scan and reports it once, as what it says about the file."""
+    each Authenticode signature block out of every scan and reports it once, as what it says about the file.
+    `language` is the layer's language when known: in JScript and VBScript a dotted name outside a string is
+    a member access, and in a batch file `%NAME%` inside a URL is a variable."""
     findings: dict[tuple[str, str], Finding] = {}
+    counts: dict[tuple[str, str], dict] = {}
+    attempts: dict[tuple[str, str], int] = {}
     source = ""
+    view: PlagHostRules.View | None = None
+    flow: PlagRoles.Flow | None = None
+    text, was_defanged = "", False
     signature_notes = PlagSignature.describe(original) if signature_blocks else []
     if signature_blocks:
         original, deobfuscated, resolved = (PlagSignature.blank(t) for t in (original, deobfuscated, resolved))
 
-    def add(f: Finding):
+    def add(f: Finding, start: int | None = None):
         key = (f.type, f.value.lower())
         if sources_out is not None:
             sources_out.setdefault(key, set()).add(source)
-        if key not in findings:
-            findings[key] = f
+        seen = findings.get(key)
+        if seen is None:
+            findings[key] = seen = f
+        else:
+            if _CONFIDENCE_RANK.get(f.confidence, 1) > _CONFIDENCE_RANK.get(seen.confidence, 1):
+                seen.confidence = f.confidence
+            if _severity_rank(f.severity) > _severity_rank(seen.severity):
+                seen.severity = f.severity
+                seen.role = f.role or seen.role
+                seen.description = f.description or seen.description
+            elif not seen.role:
+                seen.role = f.role
+            seen.mitre += [t for t in f.mitre if t not in seen.mitre]
+        if source not in seen.sources:
+            seen.sources.append(source)
+        per_source = counts.setdefault(key, {})
+        per_source[source] = per_source.get(source, 0) + 1
+        if start is not None and not seen.line and source != "resolved" and view is not None:
+            seen.line = view.line(start)
+
+    def network(kind: str, value: str, start: int, end: int, confidence: str, severity: str = "info",
+                description: str = "", mitre=()):
+        key = (kind, value.lower())
+        seen = findings.get(key)
+        if seen is not None and source in seen.sources and (seen.role or attempts.get(key, 0) >= _ROLE_ATTEMPTS):
+            # Already found in this text, and its use is known or was looked for often enough: count it.
+            if confidence == PlagHostRules.HIGH:
+                seen.confidence = confidence
+            per_source = counts[key]
+            per_source[source] = per_source.get(source, 0) + 1
+            return
+        attempts[key] = attempts.get(key, 0) + 1
+        role, used, techniques, note = PlagRoles.network(flow, kind, value, start, end)
+        add(Finding(kind, value, _context(text, start, end), mitre=list(mitre) + [t for t in techniques if t not in mitre],
+                    severity=PlagRoles.stronger(severity, used), description=" ".join(p for p in (description, note) if p),
+                    defanged=was_defanged, confidence=confidence, role=role), start)
 
     # Resolved values first: the same indicator found there and in the raw
     # text is kept from there, where it is already whole.
@@ -656,101 +733,160 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
     if resolved:
         sources.insert(0, ("resolved", resolved))
     url_trim = ".,;)\\" if trim_escapes else ".,;)"
+    batch = language == "batch"
 
     for source, raw_text in sources:
         text = refang(raw_text)
         was_defanged = text != raw_text
+        attempts.clear()
+        # One lowered copy tells, at the cost of a substring search, which of the rarer patterns can match at all.
+        lowered = text.lower()
+        urls = list(_URL_RE.finditer(text))
+        emails = list(_EMAIL_RE.finditer(text))
+        # A traced value is data whatever the layer's language; the layer's own text is code.
+        as_code = source != "resolved"
+        view = PlagHostRules.View(text, [(m.start(), m.end()) for m in urls], [(m.start(), m.end()) for m in emails],
+                                  _SCRIPT_FAMILIES.get(language) if as_code else None)
+        flow = PlagRoles.Flow(view, language if as_code else "")
 
         for m in _IP_PORT_RE.finditer(text):
-            add(Finding("ip_port", m.group(0), _context(text, m.start(), m.end()),
-                         severity="low", defanged=was_defanged,
-                         description="An IP address with an explicit port: a likely C2 endpoint."))
+            if PlagHostRules.address(view, m.start(1), m.end(1)) is None:
+                continue
+            network("ip_port", m.group(0), m.start(), m.end(), PlagHostRules.HIGH, "low",
+                    "An IP address with an explicit port: a likely C2 endpoint.")
 
         for m in _IPV4_RE.finditer(text):
-            add(Finding("ip", m.group(0), _context(text, m.start(), m.end()),
-                         defanged=was_defanged))
+            confidence = PlagHostRules.address(view, m.start(), m.end())
+            if confidence is not None:
+                network("ip", m.group(0), m.start(), m.end(), confidence)
 
         for m in _IPV6_PORT_RE.finditer(text):
             if not _valid_ipv6(m.group(1)) or not 0 < int(m.group(2)) <= 65535:
                 continue
             # Not `ip_port`: its consumers split the host with rsplit(":", 1), which on a
             # bracketed address breaks geolocation. The bare address is added alongside.
-            add(Finding("ipv6_port", m.group(0), _context(text, m.start(), m.end()),
-                         severity="low", defanged=was_defanged,
-                         description="An IPv6 address with an explicit port: a likely C2 endpoint."))
-            add(Finding("ip", m.group(1), _context(text, m.start(), m.end()),
-                         defanged=was_defanged))
+            network("ipv6_port", m.group(0), m.start(), m.end(), PlagHostRules.HIGH, "low",
+                    "An IPv6 address with an explicit port: a likely C2 endpoint.")
+            network("ip", m.group(1), m.start(), m.end(), PlagHostRules.HIGH)
 
         for m in _IPV6_CANDIDATE_RE.finditer(text):
             if not _valid_ipv6(m.group(0)):
                 continue
-            add(Finding("ip", m.group(0), _context(text, m.start(), m.end()),
-                         defanged=was_defanged))
+            network("ip", m.group(0), m.start(), m.end(), PlagHostRules.MEDIUM)
+
+        for host, port, start, end in PlagEndpoints.sockets(text) if _may_hold_socket(lowered) else ():
+            if PlagEndpoints.is_ipv4(host):
+                network("ip_port", f"{host}:{port}", start, end, PlagHostRules.HIGH, "low",
+                        "An address and a port handed to a socket call: a likely C2 endpoint.")
+            elif "." in host and PlagTlds.tier(host.rsplit(".", 1)[-1]) is not None:
+                network("domain", host, start, end, PlagHostRules.HIGH, "low",
+                        f"A host name handed to a socket call, port {port}.")
 
         for m in _USER_AGENT_RE.finditer(text):
-            add(Finding("user_agent", m.group(0).strip(), _context(text, m.start(), m.end()),
+            value = m.group(0).strip()
+            # `HTTP/1.1` is a protocol version, and `-t.finalSize/1.2+` in JScript code is a division.
+            if not value.startswith("Mozilla/") and (view.is_code(m.start()) or not PlagTokenRules.product_token(value)):
+                continue
+            add(Finding("user_agent", value, _context(text, m.start(), m.end()),
                          severity="low",
-                         description="A hardcoded User-Agent string, often used to fingerprint the implant's traffic."))
+                         description="A hardcoded User-Agent string, often used to fingerprint the implant's traffic."),
+                m.start())
 
-        for m in _REGISTRY_RE.finditer(text):
-            add(Finding("registry_key", m.group(0), _context(text, m.start(), m.end()),
-                         severity="medium", mitre=["T1547.001"],
-                         description="A registry path referenced by the script. Run keys are a common persistence point."))
+        for key in PlagRegistryKeys.find(text) if "hk" in lowered else ():
+            role, severity = PlagRoles.registry(key.kind, key.written, key.read, key.removed)
+            add(Finding("registry_key", key.value, _context(text, key.start, key.end),
+                         severity=severity, mitre=[key.technique] if key.technique else [],
+                         description=PlagRegistryKeys.sentence(key), role=role), key.start)
 
         for m in _MUTEX_RE.finditer(text):
             add(Finding("mutex", m.group(0), _context(text, m.start(), m.end()),
                          severity="low", mitre=["T1027"],
-                         description="A named mutex/kernel object, frequently used as an infection marker."))
+                         description="A named mutex/kernel object, frequently used as an infection marker."),
+                m.start())
 
-        for m in _URL_RE.finditer(text):
-            add(Finding("url", m.group(0).rstrip(url_trim), _context(text, m.start(), m.end()),
-                         defanged=was_defanged))
+        for m in urls:
+            unfinished = PlagEndpoints.template(text, m.start(), m.end(), batch)
+            if unfinished:
+                if PlagEndpoints.scheme(unfinished).startswith("ldap") and "." not in PlagEndpoints.url_host(unfinished):
+                    continue                # LDAP://CN=$name,DC=corp: a directory path, no machine in it
+                add(Finding("url_template", unfinished, _context(text, m.start(), m.end()), defanged=was_defanged,
+                             confidence=PlagHostRules.LOW, partial=True, description=_TEMPLATE_NOTE), m.start())
+                continue
+            value = m.group(0).rstrip(url_trim)
+            if not PlagEndpoints.names_a_host(value):
+                continue
+            network("url", value, m.start(), m.end(), PlagHostRules.HIGH)
+            host = PlagEndpoints.url_host(value)
+            dotted = PlagEndpoints.numeric_host(host)
+            if dotted:
+                network("ip", dotted, m.start(), m.end(), PlagHostRules.HIGH,
+                        description=f"Written as {host} in a URL: a number a resolver reads as this address.",
+                        mitre=("T1027",))
 
         for m in _DOMAIN_RE.finditer(text):
             val = m.group(0)
             if _IPV4_RE.fullmatch(val):
                 continue
-            if not _valid_domain(val):
+            seen = findings.get(("domain", val.lower()))
+            if seen is not None and seen.confidence == PlagHostRules.HIGH and source in seen.sources:
+                network("domain", val, m.start(), m.end(), PlagHostRules.HIGH)      # nothing left to decide
                 continue
-            add(Finding("domain", val, _context(text, m.start(), m.end()), defanged=was_defanged))
+            confidence = PlagHostRules.domain(view, m.start(), m.end())
+            if confidence is not None:
+                network("domain", val, m.start(), m.end(), confidence)
 
-        for m in _EMAIL_RE.finditer(text):
-            add(Finding("email", m.group(0), _context(text, m.start(), m.end()), defanged=was_defanged))
+        for value, start, end in PlagEndpoints.onions(text) if ".onion" in lowered else ():
+            network("onion_address", value, start, end, PlagHostRules.HIGH, "low", _ONION_NOTE, ("T1090.003",))
+
+        for m in emails:
+            add(Finding("email", m.group(0), _context(text, m.start(), m.end()), defanged=was_defanged), m.start())
 
         for m in _SHA256_RE.finditer(text):
-            add(Finding("hash_sha256", m.group(0), _context(text, m.start(), m.end())))
+            add(Finding("hash_sha256", m.group(0), _context(text, m.start(), m.end()),
+                         confidence=PlagTokenRules.full_hash(text, m.start(), m.end())), m.start())
         for m in _SHA1_RE.finditer(text):
             if _SHA256_RE.match(text, m.start()):
                 continue
-            add(Finding("hash_sha1", m.group(0), _context(text, m.start(), m.end())))
+            add(Finding("hash_sha1", m.group(0), _context(text, m.start(), m.end()),
+                         confidence=PlagTokenRules.full_hash(text, m.start(), m.end())), m.start())
         for m in _MD5_RE.finditer(text):
             if _SHA1_RE.match(text, m.start()) or _SHA256_RE.match(text, m.start()):
                 continue
-            add(Finding("hash_md5", m.group(0), _context(text, m.start(), m.end())))
+            add(Finding("hash_md5", m.group(0), _context(text, m.start(), m.end()),
+                         confidence=PlagTokenRules.full_hash(text, m.start(), m.end())), m.start())
 
         for m in _HASH_PARTIAL_RE.finditer(text):
+            if not PlagTokenRules.partial_hash(text, m.start(), m.end()):
+                continue
             add(Finding("hash_partial", m.group(0), _context(text, m.start(), m.end()),
                          severity="low",
                          description="A truncated hash prefix: not directly resolvable against "
-                                     "threat-intel sources, but useful for correlation."))
+                                     "threat-intel sources, but useful for correlation."), m.start())
+
+        for value, start, end in PlagEndpoints.pipes(text) if "pipe" in lowered else ():
+            add(Finding("named_pipe", value, _context(text, start, end), severity="low", description=_PIPE_NOTE), start)
+
+        for value, start, end in PlagEndpoints.cves(text) if "cve-" in lowered else ():
+            add(Finding("cve", value, _context(text, start, end),
+                         description="A CVE identifier the script mentions."), start)
 
         for value, currency, span in _wallet_candidates(text):
             add(Finding("crypto_wallet", value, _context(text, *span),
                          severity="high", mitre=["T1657"],
                          description=f"A {currency} wallet address: a ransom or stealer "
-                                     f"payout destination, and a pivot across campaigns."))
+                                     f"payout destination, and a pivot across campaigns."), span[0])
 
         for value, kind, span in _path_candidates(text):
             if kind == "unc_path":
                 add(Finding("unc_path", value, _context(text, *span),
                              severity="medium", mitre=["T1021.002"],
                              description="A UNC share path: lateral movement or exfiltration "
-                                         "to a remote host over SMB."))
+                                         "to a remote host over SMB."), span[0])
             else:
                 add(Finding("file_path", value, _context(text, *span),
                              severity="low",
                              description="A filesystem path referenced by the script: a staging, "
-                                         "drop or output location worth sweeping for."))
+                                         "drop or output location worth sweeping for."), span[0])
 
         for m in _SCHEDULED_TASK_RE.finditer(text):
             name = _artefact_name(m)
@@ -758,7 +894,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                 add(Finding("scheduled_task", name, _context(text, m.start(), m.end()),
                              severity="medium", mitre=["T1053.005"],
                              description="The name of a scheduled task the script creates or "
-                                         "touches. Hunt for it by name across the estate."))
+                                         "touches. Hunt for it by name across the estate."), m.start())
 
         for m in _SERVICE_NAME_RE.finditer(text):
             name = _artefact_name(m)
@@ -766,7 +902,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                 add(Finding("service_name", name, _context(text, m.start(), m.end()),
                              severity="medium", mitre=["T1543.003"],
                              description="The name of a Windows service the script creates. "
-                                         "Hunt for it by name across the estate."))
+                                         "Hunt for it by name across the estate."), m.start())
 
         for sig in _COMPILED_SIGNATURES:
             for m in sig["regex"].finditer(raw_text):
@@ -774,21 +910,26 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                     type="signature",
                     value=sig["name"],
                     context=_context(raw_text, m.start(), m.end()),
-                    mitre=sig["mitre"],
+                    mitre=list(sig["mitre"]),
                     severity=sig["severity"],
                     description=sig["description"],
-                ))
+                ), m.start())
 
     # Only over pipeline output, where a decoded blob no longer appears. Wallets
     # are excluded: a 95-character Monero address is also a legal Base64 run.
     residual_sources = [t for t in (deobfuscated, resolved) if t]
     wallet_values = {f.value for f in findings.values() if f.type == "crypto_wallet"}
-    source = "deobfuscated"
+    source, view = "deobfuscated", None
     for blob_finding in _residual_b64_findings(residual_sources, wallet_values):
         add(blob_finding)
     source = "original"
     for sentence in signature_notes:
         add(Finding("signature", PlagSignature.VALUE, "", severity="info", description=sentence))
+
+    for key, f in findings.items():
+        per_source = counts.get(key, {})
+        f.occurrences = (per_source.get("deobfuscated") or per_source.get("original")
+                         or per_source.get("resolved") or 1)
 
     return sorted(
         _drop_prefix_duplicates(list(findings.values())),
@@ -844,7 +985,20 @@ def merge(groups: list[list[Finding]]) -> list[Finding]:
     found: dict[tuple[str, str], Finding] = {}
     for group in groups:
         for f in group:
-            found.setdefault((f.type, f.value.lower()), f)
+            seen = found.setdefault((f.type, f.value.lower()), f)
+            if seen is f:
+                continue
+            # The same value in another layer: what is known about it adds up.
+            seen.occurrences += f.occurrences
+            seen.sources += [s for s in f.sources if s not in seen.sources]
+            seen.mitre += [t for t in f.mitre if t not in seen.mitre]
+            if _CONFIDENCE_RANK.get(f.confidence, 1) > _CONFIDENCE_RANK.get(seen.confidence, 1):
+                seen.confidence = f.confidence
+            if _severity_rank(f.severity) > _severity_rank(seen.severity):
+                seen.severity, seen.role = f.severity, f.role or seen.role
+                seen.description = f.description or seen.description
+            elif not seen.role:
+                seen.role = f.role
     return sorted(
         _drop_prefix_duplicates(list(found.values())),
         key=lambda f: (_severity_rank(f.severity), f.type, f.value.lower()),

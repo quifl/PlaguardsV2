@@ -741,7 +741,10 @@ def canonical(result: LayeredResult, findings=(), suppressed=()) -> dict:
                           "artifact_id": layer_ids.get(path, 1), "layer_path": path})
         else:
             iocs.append({"value": f.value, "type": f.type, "artifact_id": layer_ids.get(path, 1),
-                         "layer_path": path})
+                         "layer_path": path, "confidence": getattr(f, "confidence", "medium"),
+                         "partial": getattr(f, "partial", False), "role": getattr(f, "role", ""),
+                         "line": getattr(f, "line", 0), "occurrences": getattr(f, "occurrences", 1),
+                         "sources": list(getattr(f, "sources", ())), "how": getattr(f, "how", "")})
     return {
         "schema_version": SCHEMA_VERSION,
         "pipeline": result.mode,

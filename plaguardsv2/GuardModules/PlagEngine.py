@@ -146,6 +146,7 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
     partial: set = set()
     revealed_seen: set = set()
     producers: dict[tuple[str, str], list] = {}
+    lines: dict[tuple[int, str, str], int] = {}
     sources: dict[tuple[str, str], set] = {}
     unscanned = 0
     for art in layered.artifacts:
@@ -169,7 +170,7 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
         masked = PlagIngredients.mask(art.final, art.content, art.language)
         partial |= masked.partial
         group = PlagGrep.scan(art.content, masked.text, PlagTrace.enrichment_text(traced, masked.hidden),
-                              sources_out=found_in, trim_escapes=True, signature_blocks=True)
+                              sources_out=found_in, trim_escapes=True, signature_blocks=True, language=art.language)
         if masked.text is not art.final:
             for f in group:             # a path that ran into a blanked edge ends in the blanks: not part of it
                 if f.type in ("file_path", "unc_path"):
@@ -179,6 +180,7 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
         groups.append(group)
         for f in group:
             producers.setdefault((f.type, f.value.lower()), []).append(art)
+            lines[(art.id, f.type, f.value.lower())] = f.line
         for name, value in traced.variables.items():
             key = name if name not in variables or variables[name] == value else f"{name}@layer{art.id}"
             variables.setdefault(key, value)
@@ -200,9 +202,30 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
             chosen = (max(holding, key=lambda a: (a.depth, a.id)) if holding
                       else min(arts, key=lambda a: (a.depth, a.id)))
         f.layer = layered.layer_path(chosen.id)
+        # The line is the one in the layer the finding is attributed to, not in the first layer that showed it.
+        f.line = lines.get((chosen.id, f.type, f.value.lower()), f.line)
+        f.how = _how(layered, chosen, f)
     unchecked: list = []
     findings, suppressed = _drop_fragments(findings, sources, unchecked, partial)
     return Extracted(findings, variables, revealed, suppressed, sum(unchecked), unscanned)
+
+
+def _how(layered, art, finding) -> str:
+    """The steps from the input to the layer that holds a finding, then how the value showed in that layer:
+    `handoff (powershell -EncodedCommand) > decode (Base64) > resolved by folding`."""
+    steps = []
+    node = art
+    while node.parent_id is not None:
+        steps.append((node.origin_edge or "stage").lower() + (f" ({node.edge_detail})" if node.edge_detail else ""))
+        node = layered.artifact(node.parent_id)
+    steps.reverse()
+    if "original" in finding.sources:
+        steps.append("as written")
+    elif "deobfuscated" in finding.sources:
+        steps.append("resolved by folding")
+    else:
+        steps.append("value of a traced variable")
+    return " > ".join(steps)
 
 
 # Indicators of one family can be pieces of each other; an address is never a piece of a name.

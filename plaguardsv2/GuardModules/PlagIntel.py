@@ -20,7 +20,7 @@ def enrich(findings: list, conn: sqlite3.Connection | None, use_cache: bool = Tr
     for f in findings:
         # Values providers reject (reserved TLDs, truncated hashes) are answered once
         # rather than as a wall of HTTP 400s.
-        skip = PlagScope.skip_reason(f.type, f.value)
+        skip = PlagScope.finding_skip_reason(f)
         if skip:
             f.intel["scope"] = {"verdict": "not_applicable", "detail": skip}
             continue

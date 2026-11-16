@@ -56,6 +56,10 @@ TYPE_LABEL = {
     "unc_path": "UNC path",
     "scheduled_task": "Scheduled task",
     "service_name": "Service name",
+    "onion_address": "Onion address",
+    "url_template": "URL template",
+    "named_pipe": "Named pipe",
+    "cve": "CVE",
 }
 
 _env = Environment(

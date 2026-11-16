@@ -13,7 +13,8 @@ import ipaddress
 
 from .PlagRules import SIGNATURES
 
-RESERVED_TLDS = {"invalid", "example", "test", "localhost", "local", "internal", "home", "lan"}
+WEB_SCHEMES = frozenset({"http", "https", "ftp"})
+RESERVED_TLDS ={"invalid", "example", "test", "localhost", "local", "internal", "home", "lan"}
 
 # Local rule names share the "signature" type with malware families, but name
 # a technique, so MalwareBazaar rejects them every time.
@@ -69,6 +70,9 @@ def skip_reason(finding_type: str, value: str) -> str | None:
     if finding_type == "signature" and value in _LOCAL_RULE_NAMES:
         return "local detection-rule name, not a malware family, so not queryable against MalwareBazaar"
 
+    if finding_type == "url" and "://" in value and value.split("://", 1)[0].lower() not in WEB_SCHEMES:
+        return "not a web address: reputation providers index http, https and ftp URLs only"
+
     if finding_type in ("domain", "url", "email"):
         host = _host_of(value)
         if host and "." in host and host.rsplit(".", 1)[-1] in RESERVED_TLDS:
@@ -76,6 +80,16 @@ def skip_reason(finding_type: str, value: str) -> str | None:
         if host and "." not in host:
             return "not a fully-qualified host: nothing to look up"
     return None
+
+
+def finding_skip_reason(finding) -> str | None:
+    """`skip_reason` for a finding as the scanner made it: an unfinished value and a value that is
+    probably not an indicator at all are never sent to a provider."""
+    if getattr(finding, "partial", False):
+        return "unfinished value: part of it is only known when the script runs"
+    if getattr(finding, "confidence", "") == "low":
+        return "low confidence that this is an indicator: not looked up"
+    return skip_reason(finding.type, finding.value)
 
 
 def advisory(finding_type: str, value: str) -> str | None:
