@@ -211,13 +211,13 @@
             <a class="intel-row is-link" href="{{ r.url }}" target="_blank" rel="noopener noreferrer"
                data-no-busy title="Open {{ r.label }} for this indicator">
               <span class="intel-badge badge-{{ r.verdict }}">{{ r.label }}: {{ r.verdict.replace("_", " ") }}</span>
-              {% if r.detail %}<span class="intel-detail">{{ r.detail }}</span>{% endif %}
+              {% if r.detail %}<span class="intel-detail">{{ r.detail }}{% if r.checked_at %} (as of {{ r.checked_at | timestamp_to_str }}){% endif %}</span>{% endif %}
               <i class="bi bi-box-arrow-up-right row-out"></i>
             </a>
             {% else %}
             <div class="intel-row">
               <span class="intel-badge badge-{{ r.verdict }}">{{ r.label }}: {{ r.verdict.replace("_", " ") }}</span>
-              {% if r.detail %}<span class="intel-detail">{{ r.detail }}</span>{% endif %}
+              {% if r.detail %}<span class="intel-detail">{{ r.detail }}{% if r.checked_at %} (as of {{ r.checked_at | timestamp_to_str }}){% endif %}</span>{% endif %}
             </div>
             {% endif %}
             {% endfor %}

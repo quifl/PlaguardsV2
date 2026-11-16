@@ -117,16 +117,28 @@ def explain_exception(exc: Exception, timeout: float) -> str:
     return "the request could not be completed"
 
 
+# A busy or rate-limited provider is asked again, twice at most, after 1 s and then 2 s.
+TRANSIENT = frozenset({429, 500, 502, 503, 504})
+RETRIES = 2
+BACKOFF_SECONDS = 1.0
+
+
 def safe_json_request(method: str, url: str, **kwargs) -> tuple[int | None, dict | None, str | None]:
-    """Returns (status_code, json_body, error_message). Never raises."""
+    """Returns (status_code, json_body, error_message). Never raises. A 429 or a 5xx is retried
+    with backoff (RETRIES times); what comes back last is what is returned."""
     timeout = kwargs.pop("timeout", 15)
     # An API answers where it is asked. A redirect would carry the key header to a host the provider
     # did not name, so it is reported as an unexpected status instead of followed.
     kwargs.setdefault("allow_redirects", False)
-    try:
-        resp = requests.request(method, url, timeout=timeout, **kwargs)
-    except requests.RequestException as exc:
-        return None, None, explain_exception(exc, timeout)
+    for attempt in range(RETRIES + 1):
+        try:
+            resp = requests.request(method, url, timeout=timeout, **kwargs)
+        except requests.RequestException as exc:
+            # A timeout already cost the whole wait; asking again doubles it for the same answer.
+            return None, None, explain_exception(exc, timeout)
+        if resp.status_code not in TRANSIENT or attempt == RETRIES:
+            break
+        time.sleep(BACKOFF_SECONDS * 2 ** attempt)
     try:
         body = resp.json()
     except ValueError:

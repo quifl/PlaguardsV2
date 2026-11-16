@@ -8,7 +8,7 @@ import sys
 
 import click
 
-from .GuardModules import PlagConfig, PlagEncode, PlagEngine, PlagReport, PlagSanitize, PlagStore
+from .GuardModules import PlagConfig, PlagEncode, PlagEngine, PlagReport, PlagSanitize, PlagStore, PlagVerdict
 
 SEVERITY_COLOR = {"high": "red", "medium": "yellow", "low": "green", "info": "white"}
 VERDICT_COLOR = {
@@ -167,7 +167,8 @@ def _print_summary(result: dict) -> None:
                 continue
             color = VERDICT_COLOR.get(r.get("verdict"), "white")
             intel_bits.append(f"{source}={click.style(r.get('verdict'), fg=color)}")
-        intel_str = " ".join(intel_bits) if intel_bits else "intel=not_checked"
+        intel_str = f"verdict={PlagVerdict.summarise(f.intel)['verdict']}" + (
+            " " + " ".join(intel_bits) if intel_bits else "")
         # What the script uses the value for, and a warning where the scanner doubts it is an indicator at all.
         notes = (f' role="{f.role}"' if getattr(f, "role", "") else "") + (
             " confidence=low" if getattr(f, "confidence", "") == "low" else "")
@@ -226,6 +227,9 @@ def _json_safe(result: dict) -> dict:
         dataclasses.asdict(f) if dataclasses.is_dataclass(f) else f
         for f in result["findings"]
     ]
+    for finding in out["findings"]:
+        # The headline the dashboard and the report print for the same answers.
+        finding["intel_headline"] = PlagVerdict.summarise(finding.get("intel"))["verdict"]
     return out
 
 

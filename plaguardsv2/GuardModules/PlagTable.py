@@ -13,7 +13,7 @@ from __future__ import annotations
 import csv
 import io
 
-from . import PlagGeo, PlagGrep, PlagMitre
+from . import PlagGeo, PlagGrep, PlagMitre, PlagVerdict
 
 COLUMNS = [
     ("n", "#"),
@@ -78,16 +78,12 @@ def _csv_safe(value):
 
 
 def _intel_summary(intel: dict) -> tuple[str, str]:
-    """Worst verdict across providers, and who said what."""
-    ranked = ["malicious", "suspicious", "unknown", "error", "clean"]
+    """The headline the report prints for the same finding (PlagVerdict), and who said what."""
     scored = {
         source: result for source, result in (intel or {}).items()
         if source != "scope" and result.get("verdict") != "not_checked"
     }
-    if not scored:
-        return "not checked", ""
-    verdicts = [r.get("verdict", "unknown") for r in scored.values()]
-    headline = next((v for v in ranked if v in verdicts), "unknown")
+    headline = PlagVerdict.summarise(intel)["verdict"]
     detail = "; ".join(
         f"{source}: {result.get('verdict', '')}"
         + (f" ({result['detail']})" if result.get("detail") else "")

@@ -5,6 +5,7 @@ repeat views don't re-burn API quota."""
 from __future__ import annotations
 
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import PlagConfig, PlagScope, PlagStore
@@ -51,6 +52,8 @@ def enrich(findings: list, conn: sqlite3.Connection | None, use_cache: bool = Tr
             # Cache writes stay on this thread; the connection belongs to the caller.
             for provider_id, results in answered:
                 for f, result in results:
+                    if result.get("verdict") in CACHEABLE_VERDICTS:
+                        result.setdefault("checked_at", time.time())
                     f.intel[provider_id] = result
                     if (use_cache and conn is not None
                             and result.get("verdict") in CACHEABLE_VERDICTS):

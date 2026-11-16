@@ -124,6 +124,8 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     _ensure_column(conn, "analyses", "pipeline", "TEXT NOT NULL DEFAULT 'legacy'")
     _ensure_column(conn, "analyses", "layers_json", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "findings", "layer", "TEXT NOT NULL DEFAULT ''")
+    # When each provider answered: a verdict is true as of a time, and a report says which.
+    _ensure_column(conn, "finding_intel", "checked_at", "REAL")
     conn.commit()
     return conn
 
@@ -171,8 +173,9 @@ def save_analysis(conn: sqlite3.Connection, filename: str, original_text: str,
         finding_id = fcur.lastrowid
         for source, result in getattr(f, "intel", {}).items():
             conn.execute(
-                "INSERT INTO finding_intel (finding_id, source, verdict, detail) VALUES (?, ?, ?, ?)",
-                (finding_id, source, result.get("verdict", "unknown"), result.get("detail", "")),
+                "INSERT INTO finding_intel (finding_id, source, verdict, detail, checked_at) VALUES (?, ?, ?, ?, ?)",
+                (finding_id, source, result.get("verdict", "unknown"), result.get("detail", ""),
+                 result.get("checked_at")),
             )
     conn.commit()
     return analysis_id
@@ -245,10 +248,12 @@ def get_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
         fd["mitre"] = json.loads(fd["mitre"]) if fd["mitre"] else []
         fd["defanged"] = bool(fd["defanged"])
         intel_rows = conn.execute(
-            "SELECT source, verdict, detail FROM finding_intel WHERE finding_id = ? ORDER BY source",
+            "SELECT source, verdict, detail, checked_at FROM finding_intel WHERE finding_id = ? ORDER BY source",
             (fd["id"],),
         ).fetchall()
-        fd["intel"] = {r["source"]: {"verdict": r["verdict"], "detail": r["detail"]} for r in intel_rows}
+        fd["intel"] = {r["source"]: {"verdict": r["verdict"], "detail": r["detail"],
+                                     **({"checked_at": r["checked_at"]} if r["checked_at"] else {})}
+                       for r in intel_rows}
         analysis["findings"].append(fd)
     return analysis
 
@@ -415,16 +420,26 @@ def update_triage(conn: sqlite3.Connection, finding_id: int, status: str, note: 
     conn.commit()
 
 
+def cache_key(ioc_type: str, value: str) -> str:
+    """How a value is spelled in the cache. Hosts, hashes and addresses compare without case; the path
+    and query of a URL do not: /AbC and /abc are two pages, and one must not answer for the other."""
+    if ioc_type != "url" or "://" not in value:
+        return value.lower()
+    scheme, rest = value.split("://", 1)
+    cut = min((at for at in (rest.find(c) for c in "/?#") if at >= 0), default=len(rest))
+    return f"{scheme.lower()}://{rest[:cut].lower()}{rest[cut:]}"
+
+
 def cache_get(conn: sqlite3.Connection, source: str, ioc_type: str, value: str, max_age_seconds: float = 86400) -> dict | None:
     row = conn.execute(
         "SELECT verdict, detail, fetched_at FROM intel_cache WHERE source = ? AND ioc_type = ? AND value = ?",
-        (source, ioc_type, value.lower()),
+        (source, ioc_type, cache_key(ioc_type, value)),
     ).fetchone()
     if row is None:
         return None
     if time.time() - row["fetched_at"] > max_age_seconds:
         return None
-    return {"verdict": row["verdict"], "detail": row["detail"]}
+    return {"verdict": row["verdict"], "detail": row["detail"], "checked_at": row["fetched_at"]}
 
 
 def cache_set(conn: sqlite3.Connection, source: str, ioc_type: str, value: str, verdict: str, detail: str) -> None:
@@ -433,7 +448,7 @@ def cache_set(conn: sqlite3.Connection, source: str, ioc_type: str, value: str, 
         "VALUES (?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(source, ioc_type, value) DO UPDATE SET verdict=excluded.verdict, "
         "detail=excluded.detail, fetched_at=excluded.fetched_at",
-        (source, ioc_type, value.lower(), verdict, detail, time.time()),
+        (source, ioc_type, cache_key(ioc_type, value), verdict, detail, time.time()),
     )
     conn.commit()
 

@@ -490,6 +490,7 @@
     <td class="c-{{ r.verdict }}">
       <b>{{ r.label }}</b>: {{ r.verdict.replace("_", " ") }}
       {% if r.detail %}<span class="sub">{{ r.detail }}</span>{% endif %}
+      {% if r.as_of %}<span class="sub">as of {{ r.as_of }}</span>{% endif %}
     </td>
   </tr>
   {% endfor %}

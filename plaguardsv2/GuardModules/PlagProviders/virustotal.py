@@ -10,6 +10,8 @@ from .base import RateLimiter, brief, compose, http_verdict, path_segment, safe_
 SUPPORTS = {"ip", "domain", "url", "hash_md5", "hash_sha1", "hash_sha256"}
 BASE_URL = "https://www.virustotal.com/api/v3"
 PUBLIC_TIER_PER_MINUTE = 4
+# Engines that must call a value malicious before the verdict is; fewer make it suspicious.
+MALICIOUS_ENGINES = 3
 
 
 def _requests_per_minute() -> int:
@@ -60,9 +62,10 @@ def lookup(finding_type: str, value: str, api_key: str | None) -> dict:
     undetected = stats.get("undetected", 0)
     total = malicious + suspicious + harmless + undetected
 
-    if malicious > 0:
+    # One or two engines of ninety flag almost anything sooner or later; three agreeing is a detection.
+    if malicious >= MALICIOUS_ENGINES:
         verdict = "malicious"
-    elif suspicious > 0:
+    elif malicious > 0 or suspicious > 0:
         verdict = "suspicious"
     elif total > 0:
         verdict = "clean"

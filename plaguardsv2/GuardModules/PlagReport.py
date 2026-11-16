@@ -16,7 +16,7 @@ import pypdf
 from xhtml2pdf import pisa
 
 from . import (PlagCharts, PlagConfig, PlagEncode, PlagExplain, PlagGeo, PlagGrep,
-               PlagMitre, PlagSanitize, PlagWatermark)
+               PlagMitre, PlagSanitize, PlagWatermark, PlagVerdict)
 
 # Joining the front matter to the body makes pypdf compare annotation lists and warn ("Annotation sizes
 # differ") on every report. The PDFs are made here, the warning says nothing about them, and left alone
@@ -183,48 +183,11 @@ def _as_dict(f, index: int) -> dict:
     return d
 
 
-_VERDICT_RANK = ["malicious", "suspicious", "clean", "unknown", "not_applicable", "error", "info"]
-_VERDICT_TEXT = {
-    "malicious": "Malicious",
-    "suspicious": "Suspicious",
-    "clean": "Clean",
-    "unknown": "No data",
-    "not_applicable": "Not applicable",
-    "error": "Lookup failed",
-    "info": "Context only",
-}
-
-
 def _summarise_intel(intel_display: list[dict], scope: dict | None = None) -> dict:
     """Collapse per-provider results into one headline for the overview
-    table - "cleanunknownerrorclean" told the reader nothing."""
-    scored = [r for r in intel_display if r.get("verdict") != "info"]
-
-    if not scored:
-        # No provider answered. If the indicator was ruled out up front,
-        # say why; otherwise it simply wasn't checked.
-        if scope and scope.get("verdict") == "not_applicable":
-            return {"verdict": "not_applicable", "text": _VERDICT_TEXT["not_applicable"],
-                    "note": scope.get("detail", "")}
-        return {"verdict": "not_checked", "text": "Not checked", "note": ""}
-
-    verdicts = [r.get("verdict", "unknown") for r in scored]
-    for candidate in _VERDICT_RANK:
-        if candidate in verdicts:
-            headline = candidate
-            break
-    else:
-        headline = "unknown"
-
-    agreeing = sum(1 for v in verdicts if v == headline)
-    if headline == "not_applicable":
-        note = scored[0].get("detail", "")
-    else:
-        names = [r["label"] for r in scored if r.get("verdict") == headline]
-        note = f"{agreeing} of {len(verdicts)} sources: " + ", ".join(names[:3])
-        if len(names) > 3:
-            note += f" +{len(names) - 3} more"
-    return {"verdict": headline, "text": _VERDICT_TEXT.get(headline, headline), "note": note}
+    table - "cleanunknownerrorclean" told the reader nothing. The rules are
+    PlagVerdict's, shared with the spreadsheet, the dashboard and the CLI."""
+    return PlagVerdict.summarise_rows(intel_display, scope)
 
 
 def _geo_host(finding: dict) -> str:
@@ -376,6 +339,13 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         utc_offset = PlagConfig.DEFAULT_UTC_OFFSET
 
     findings = [_as_dict(f, i + 1) for i, f in enumerate(analysis.get("findings", []))]
+    # A verdict is true as of the moment the provider gave it; the report says when that was.
+    tz = PlagConfig.format_utc_offset(utc_offset)
+    for f in findings:
+        for row in f["intel_display"]:
+            if row.get("checked_at"):
+                moment = datetime.fromtimestamp(row["checked_at"], tz=timezone.utc) + timedelta(hours=utc_offset)
+                row["as_of"] = f"{moment.strftime('%Y-%m-%d %H:%M')} ({tz})"
     geo_map = _geo_for_findings(findings, conn)
     for f in findings:
         f["geo_rows"] = PlagGeo.describe(geo_map.get(_geo_host(f))) if f.get("type") in ("ip", "ip_port") else []
