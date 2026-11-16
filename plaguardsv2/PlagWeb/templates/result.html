@@ -173,6 +173,33 @@
       <button class="tbtn tbtn-fp" data-bulk-status="false_positive">False Positive</button>
       <button class="tbtn tbtn-unknown" data-bulk-status="unreviewed">Reset</button>
     </div>
+    {# Where the threat-intel lookups stand. They run after the analysis is stored, so this row can
+       say "running" while everything else on the page is already final. #}
+    {% set lookups = analysis.enrich_status or "" %}
+    <form class="bulk-triage" method="post" action="{{ url_for('enrich_analysis', analysis_id=analysis.id) }}"
+          id="enrichStatus" data-active="{{ '1' if lookups in ('queued', 'running') else '0' }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      {% if lookups in ("queued", "running") %}
+      <span class="bulk-triage-label">Threat-intel lookups are running. Answers appear here when they finish.
+        <span id="enrichProgress"></span></span>
+      {% elif lookups == "partial" %}
+      <input type="hidden" name="mode" value="remaining" />
+      <span class="bulk-triage-label">Lookups stopped at the budget for one analysis. Some indicators were not checked.</span>
+      <button type="submit" class="tbtn" data-busy="Queueing lookups…">Check remaining</button>
+      {% elif lookups == "failed" %}
+      <input type="hidden" name="mode" value="remaining" />
+      <span class="bulk-triage-label">The lookups did not finish.</span>
+      <button type="submit" class="tbtn" data-busy="Queueing lookups…">Run lookups again</button>
+      {% elif lookups == "skipped" %}
+      <input type="hidden" name="mode" value="remaining" />
+      <span class="bulk-triage-label">Lookups were skipped for this analysis.</span>
+      <button type="submit" class="tbtn" data-busy="Queueing lookups…">Run lookups</button>
+      {% else %}
+      <input type="hidden" name="mode" value="refresh" />
+      <span class="bulk-triage-label">Provider answers are from when the lookups last ran.</span>
+      <button type="submit" class="tbtn" data-busy="Queueing lookups…">Refresh lookups</button>
+      {% endif %}
+    </form>
     <div class="bulk-triage">
       <span class="bulk-triage-label">{{ analysis.findings|length|plural("finding") }}</span>
       <button class="tbtn" data-expand-all="1"><i class="bi bi-chevron-expand"></i> Expand all</button>

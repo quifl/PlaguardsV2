@@ -32,6 +32,30 @@ class RateLimiter:
                     time.sleep(sleep_for)
             self._calls.append(time.monotonic())
 
+    def delay(self) -> float:
+        """How long `wait()` would sleep if it were called now; 0 when a call is free."""
+        with self._lock:
+            now = time.monotonic()
+            recent = [t for t in self._calls if now - t <= self.period]
+            if len(recent) < self.max_calls:
+                return 0.0
+            return max(0.0, self.period - (now - recent[0]))
+
+    def snapshot(self) -> list[float]:
+        """How long ago each call of the current window was made, in seconds."""
+        with self._lock:
+            now = time.monotonic()
+            return [now - t for t in self._calls if now - t <= self.period]
+
+    def restore(self, ages: list[float]) -> None:
+        """Take over a window another process spent (ages in seconds, as `snapshot()` gives them), so
+        that two processes working one after the other share one quota."""
+        with self._lock:
+            now = time.monotonic()
+            mine = [now - t for t in self._calls]
+            merged = sorted((age for age in [*mine, *ages] if 0 <= age <= self.period), reverse=True)
+            self._calls = deque(now - age for age in merged[-self.max_calls:])
+
 
 def path_segment(value: str) -> str:
     """Percent-encode an indicator for use inside a URL path.

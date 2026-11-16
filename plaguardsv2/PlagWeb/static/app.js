@@ -251,6 +251,30 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  // Lookups run after the analysis is stored. While they do, ask how far they are every few seconds
+  // and load the page again when they are done: the answers are on the stored findings by then.
+  const enrich = document.getElementById("enrichStatus");
+  if (enrich && enrich.dataset.active === "1" && window.ANALYSIS_ID) {
+    const progress = document.getElementById("enrichProgress");
+    const poll = async () => {
+      try {
+        const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/status`, { headers: { Accept: "application/json" } });
+        if (resp.ok) {
+          const state = await resp.json();
+          if (!state.active) {
+            window.location.reload();
+            return;
+          }
+          if (progress) progress.textContent = `${state.answered} of ${state.findings} findings have an answer so far.`;
+        }
+      } catch (err) {
+        // The next poll asks again.
+      }
+      window.setTimeout(poll, 3000);
+    };
+    window.setTimeout(poll, 1500);
+  }
+
   // Apply one verdict to every finding in a single request, then reflect it
   // in each card without a page reload.
   document.querySelectorAll("[data-bulk-status]").forEach((btn) => {

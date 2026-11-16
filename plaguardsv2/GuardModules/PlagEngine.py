@@ -12,7 +12,7 @@ import sqlite3
 import time
 from itertools import accumulate
 
-from . import (PlagBinding, PlagConfig, PlagDeobfus, PlagEncode, PlagEval, PlagGeo, PlagGrep, PlagIngredients, PlagIntel,
+from . import (PlagBinding, PlagConfig, PlagDeobfus, PlagEncode, PlagEnrich, PlagEval, PlagGrep, PlagIngredients, PlagJobs,
                PlagLayered, PlagRouter, PlagTrace)
 from . import PlagStore
 from .PlagArtifact import DEFAULT_LIMITS, Lang
@@ -374,7 +374,16 @@ def run_analysis(
     pipeline: str | None = None,
     max_depth: int | None = None,
     max_run_seconds: float | None = None,
+    defer_intel: bool = False,
+    intel_budget_seconds: float | None = None,
+    intel_max: int | None = None,
 ) -> dict:
+    """Deobfuscate, extract, look up and store one script.
+
+    `defer_intel` (the dashboard) stores the analysis as soon as extraction ends and queues its lookups
+    as a job (PlagJobs): the caller gets the stored analysis at once and the answers arrive on it later.
+    Without it (the command line) the lookups run here, within `intel_budget_seconds` and `intel_max`
+    values per provider when those are given."""
     # perf_counter times the run (monotonic, immune to clock changes); time.time()
     # stamps when, as PlagStore does. Both are call-local, so safe under concurrency.
     perf_start = time.perf_counter()
@@ -425,28 +434,19 @@ def run_analysis(
     # The IOC check is part of the analysis: every indicator is looked up unless
     # the analyst opted out for an offline run.
     geo: dict = {}
+    deferred = defer_intel and not skip_intel and conn is not None
     if skip_intel:
         pass_log.append("Threat-intel and geolocation lookups skipped at your request")
+        enrich_status = "skipped"
+    elif deferred:
+        # Stored first, looked up after: a slow provider can no longer cost the analysis.
+        enrich_status = "queued"
     else:
-        sent: dict = {}
-        PlagIntel.enrich(findings, conn=conn, use_cache=use_cache, sent_out=sent)
-        # "scope" is written when an indicator is ruled out before any
-        # provider is called, so it must not count as queried.
-        checked = sum(
-            1 for f in findings
-            if any(k != "scope" for k in (getattr(f, "intel", None) or {}))
-        )
-        pass_log.append(
-            f"IOC check: {checked} of {len(findings)} indicator(s) queried against "
-            f"the configured threat-intel providers"
-        )
-        pass_log.append(PlagIntel.sent_note(sent))
-        geo = PlagGeo.enrich(findings, conn=conn)
-        located = sum(1 for r in geo.values() if r.get("country") or r.get("city"))
-        if geo:
-            pass_log.append(
-                f"Geolocation: {located} of {len(geo)} address(es) located"
-            )
+        outcome = PlagEnrich.run(findings, conn, use_cache=use_cache, budget_seconds=intel_budget_seconds,
+                                 max_per_provider=intel_max)
+        pass_log += outcome.notes
+        geo = outcome.geo
+        enrich_status = outcome.status
 
     # Stops before the database write: persistence time (disk I/O, WAL
     # checkpoints) would make the engine's own cost noisy.
@@ -473,9 +473,12 @@ def run_analysis(
             duration_ms=duration_ms,
             pipeline=pipeline,
             layers_json=json.dumps(layers) if layers else "",
+            enrich_status=enrich_status,
         )
         # Where the addresses were when this ran: reports and exports print the stored record.
         PlagStore.save_geo(conn, analysis_id, geo)
+        if deferred:
+            PlagJobs.enqueue(conn, analysis_id)
         if prune:
             PlagStore.prune_old_history(conn, PlagConfig.get_history_limit(conn))
 
@@ -490,6 +493,7 @@ def run_analysis(
         "resolved_vars": found.variables,
         "revealed_strings": found.revealed,
         "geo": geo,
+        "enrich_status": enrich_status,
         "truncated": deob.truncated,
         "findings": findings,
         "started_at": started_at,
@@ -510,6 +514,7 @@ def run_batch_analysis(
     use_cache: bool = True,
     max_run_seconds: float | None = None,
     request_budget_s: float | None = None,
+    defer_intel: bool = False,
 ) -> dict:
     """Analyze several files as one batch, tracking batch- and file-level
     timing throughout. Returns {"batch_id", "created_ids", "failed_count",
@@ -538,7 +543,7 @@ def run_batch_analysis(
     if len(batch) <= 1:
         created = [
             run_analysis(text, filename=name, skip_intel=skip_intel, conn=conn,
-                        use_cache=use_cache, source_kind="file",
+                        use_cache=use_cache, source_kind="file", defer_intel=defer_intel,
                         max_run_seconds=_file_budget(max_run_seconds, request_budget_s, 0.0))["id"]
             for name, text in batch
         ]
@@ -568,7 +573,7 @@ def run_batch_analysis(
                 result = run_analysis(
                     text, filename=name, skip_intel=skip_intel, conn=conn,
                     use_cache=use_cache, source_kind="file",
-                    batch_id=batch_id, prune=False,
+                    batch_id=batch_id, prune=False, defer_intel=defer_intel,
                     max_run_seconds=_file_budget(max_run_seconds, request_budget_s, elapsed),
                 )
                 created_ids.append(result["id"])

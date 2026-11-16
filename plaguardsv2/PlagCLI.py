@@ -39,10 +39,15 @@ def cli():
               help="Deepest layer the layered pipeline opens (default: 12).")
 @click.option("--time-budget", "time_budget", type=click.FloatRange(min=0, min_open=True), default=None,
               help="Stop reading layers after this many seconds and report what was found (default: no limit).")
+@click.option("--intel-budget", "intel_budget", type=click.FloatRange(min=0, min_open=True), default=None,
+              help="Stop the threat-intel lookups after this many seconds; the rest are marked not checked "
+                   "(default: no limit).")
+@click.option("--intel-max", "intel_max", type=click.IntRange(min=1), default=None,
+              help="Send each provider at most this many values (default: no limit).")
 @click.option("--emulation", is_flag=True, help="Opt-in emulation of extracted functions (not available yet).")
 @click.option("--explain", is_flag=True, help="Print the layer tree and the provenance JSON.")
 def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, db_path,
-            pipeline, legacy_pipeline, max_depth, time_budget, emulation, explain):
+            pipeline, legacy_pipeline, max_depth, time_budget, intel_budget, intel_max, emulation, explain):
     """Analyze PATH, or stdin when PATH is omitted or '-'. Provider keys come
     from the dashboard's Settings page, or from .env."""
     if emulation:
@@ -79,6 +84,8 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
         pipeline=pipeline,
         max_depth=max_depth,
         max_run_seconds=time_budget,
+        intel_budget_seconds=intel_budget,
+        intel_max=intel_max,
     )
 
     _print_summary(result)

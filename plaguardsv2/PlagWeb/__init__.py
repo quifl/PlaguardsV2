@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Flask, Response, flash, g, jsonify, redirect, render_template, request, url_for
 
 from ..GuardModules import PlagBatch, PlagConfig, PlagEngine, PlagFilter, PlagGrep, PlagIntel, PlagReport
-from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagSanitize, PlagScope, PlagStore, PlagTable
+from ..GuardModules import PlagGeo, PlagJobs, PlagLinks, PlagMagic, PlagSanitize, PlagScope, PlagStore, PlagTable
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
@@ -57,6 +57,10 @@ def create_app(db_path: str | None = None) -> Flask:
     app.config["DB_PATH"] = db_path
     security.init_app(app, db_path)
     cyberchef.register(app)
+    # Lookups run after an analysis is stored. A worker started here also takes up what a stopped
+    # process left queued or half done.
+    if PlagJobs.mode() == "thread":
+        PlagJobs.start_worker(db_path)
 
     @app.errorhandler(404)
     def not_found(_error):
@@ -172,8 +176,10 @@ def create_app(db_path: str | None = None) -> Flask:
                 batch, batch_label, conn, skip_intel=skip_intel,
                 max_run_seconds=PlagConfig.web_max_run_seconds(),
                 request_budget_s=PlagConfig.web_request_budget_seconds(),
+                defer_intel=True,
             )
             created = outcome["created_ids"]
+            PlagJobs.kick(app.config["DB_PATH"])
 
             # Only a lone file that never became a batch goes straight to its result page.
             if outcome["batch_id"] is None and len(created) == 1:
@@ -197,7 +203,8 @@ def create_app(db_path: str | None = None) -> Flask:
                 note = (f" Only the {limit} most recent are kept; raise the history "
                         f"limit in Settings to keep more.")
             fail_note = f" {outcome['failed_count']} failed." if outcome["failed_count"] else ""
-            flash(f"Analyzed {_plural(len(created), 'file')}.{fail_note}{note}", "success")
+            running = "" if skip_intel else " Threat-intel lookups continue in the background; each file's page shows its progress."
+            flash(f"Analyzed {_plural(len(created), 'file')}.{fail_note}{note}{running}", "success")
             if outcome.get("partial"):
                 flash(f"The upload ran out of its time budget: {_plural(len(outcome['skipped']), 'file')} "
                       f"not started, listed as skipped in History. Upload them again in a smaller batch.", "error")
@@ -214,8 +221,9 @@ def create_app(db_path: str | None = None) -> Flask:
 
         result = PlagEngine.run_analysis(
             text, filename="pasted-script", skip_intel=skip_intel, conn=conn,
-            source_kind="pasted", max_run_seconds=PlagConfig.web_max_run_seconds(),
+            source_kind="pasted", max_run_seconds=PlagConfig.web_max_run_seconds(), defer_intel=True,
         )
+        PlagJobs.kick(app.config["DB_PATH"])
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
     @app.route("/example", methods=["POST"])
@@ -236,8 +244,9 @@ def create_app(db_path: str | None = None) -> Flask:
             skip_intel=request.args.get("intel", "1") == "0",
             conn=conn,
             source_kind="file",
-            max_run_seconds=PlagConfig.web_max_run_seconds(),
+            max_run_seconds=PlagConfig.web_max_run_seconds(), defer_intel=True,
         )
+        PlagJobs.kick(app.config["DB_PATH"])
         flash("Loaded the bundled example analysis.", "success")
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
@@ -323,6 +332,32 @@ def create_app(db_path: str | None = None) -> Flask:
             layer_rows=PlagReport.layer_rows(data.get("layers"), data["findings"]),
             layer_notes=PlagReport.layer_notes(data.get("layers")),
         )
+
+    @app.route("/analysis/<int:analysis_id>/status")
+    def analysis_status(analysis_id):
+        """Where the lookups of an analysis stand; the result page asks until they are done."""
+        state = PlagJobs.status(get_db(), analysis_id)
+        if state is None:
+            return jsonify({"error": "no such analysis"}), 404
+        if state["active"]:
+            # A page that is waiting makes sure someone is working: after a restart nothing else would.
+            PlagJobs.kick(app.config["DB_PATH"])
+        return jsonify(state)
+
+    @app.route("/analysis/<int:analysis_id>/enrich", methods=["POST"])
+    def enrich_analysis(analysis_id):
+        """Queue the lookups of a stored analysis again: what a budget left out, or everything afresh."""
+        conn = get_db()
+        if PlagStore.get_analysis(conn, analysis_id) is None:
+            return render_template("404.html"), 404
+        refresh = request.form.get("mode") == "refresh"
+        queued = PlagJobs.enqueue(conn, analysis_id, {"refresh": refresh})
+        if queued is None:
+            flash("Lookups for this analysis are already running.", "error")
+        else:
+            flash("Lookups queued. This page shows the answers when they are in.", "success")
+            PlagJobs.kick(app.config["DB_PATH"])
+        return redirect(url_for("view_analysis", analysis_id=analysis_id))
 
     @app.route("/analysis/<int:analysis_id>/finding/<int:finding_id>/triage", methods=["POST"])
     def triage_finding(analysis_id, finding_id):

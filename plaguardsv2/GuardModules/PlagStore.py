@@ -87,6 +87,23 @@ CREATE TABLE IF NOT EXISTS finding_geo (
     PRIMARY KEY (analysis_id, ip)
 );
 
+-- Work done after an analysis is stored (threat-intel lookups). One row per request; a worker claims a
+-- row, keeps its heartbeat fresh while it works, and a row whose heartbeat stopped is taken up again.
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    options TEXT NOT NULL DEFAULT '{}',
+    owner TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    started_at REAL,
+    heartbeat_at REAL,
+    finished_at REAL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -135,6 +152,18 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     _ensure_column(conn, "findings", "layer", "TEXT NOT NULL DEFAULT ''")
     # When each provider answered: a verdict is true as of a time, and a report says which.
     _ensure_column(conn, "finding_intel", "checked_at", "REAL")
+    # What the scanner knows about a finding beside its value (round 4). The lookups that run after the
+    # analysis is stored read `confidence` and `partial` from here: a doubted or unfinished value is never sent.
+    _ensure_column(conn, "findings", "confidence", "TEXT NOT NULL DEFAULT 'medium'")
+    _ensure_column(conn, "findings", "partial", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "findings", "role", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "findings", "line", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(conn, "findings", "occurrences", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(conn, "findings", "sources", "TEXT NOT NULL DEFAULT '[]'")
+    _ensure_column(conn, "findings", "how", "TEXT NOT NULL DEFAULT ''")
+    # Where the lookups of an analysis stand: '' (ran with the analysis, or a row older than this column),
+    # skipped, queued, running, done, partial (the budget ended first) or failed.
+    _ensure_column(conn, "analyses", "enrich_status", "TEXT NOT NULL DEFAULT ''")
     conn.commit()
     return conn
 
@@ -156,28 +185,33 @@ def save_analysis(conn: sqlite3.Connection, filename: str, original_text: str,
                    batch_id: int | None = None, status: str = "completed",
                    started_at: float | None = None, completed_at: float | None = None,
                    duration_ms: float | None = None, pipeline: str = "legacy",
-                   layers_json: str = "") -> int:
+                   layers_json: str = "", enrich_status: str = "") -> int:
     now = time.time()
     cur = conn.execute(
         "INSERT INTO analyses (created_at, filename, source_kind, original_text, "
         "deobfuscated_text, deobfuscated_raw, pass_log, resolved_vars, truncated, "
-        "batch_id, status, started_at, completed_at, duration_ms, pipeline, layers_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "batch_id, status, started_at, completed_at, duration_ms, pipeline, layers_json, enrich_status) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (now, filename, source_kind, original_text, deobfuscated_text,
          deobfuscated_raw or deobfuscated_text, json.dumps(pass_log),
          json.dumps(resolved_vars or {}), int(truncated),
          batch_id, status,
          started_at if started_at is not None else now,
          completed_at if completed_at is not None else now,
-         duration_ms, pipeline, layers_json or ""),
+         duration_ms, pipeline, layers_json or "", enrich_status),
     )
     analysis_id = cur.lastrowid
     for f in findings:
         fcur = conn.execute(
             "INSERT INTO findings (analysis_id, type, value, context, mitre, severity, "
-            "description, defanged, layer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "description, defanged, layer, confidence, partial, role, line, occurrences, sources, how) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (analysis_id, f.type, f.value, f.context, json.dumps(f.mitre), f.severity,
-             f.description, int(f.defanged), getattr(f, "layer", "") or ""),
+             f.description, int(f.defanged), getattr(f, "layer", "") or "",
+             getattr(f, "confidence", "medium") or "medium", int(bool(getattr(f, "partial", False))),
+             getattr(f, "role", "") or "", int(getattr(f, "line", 0) or 0),
+             int(getattr(f, "occurrences", 1) or 1), json.dumps(list(getattr(f, "sources", ()) or ())),
+             getattr(f, "how", "") or ""),
         )
         finding_id = fcur.lastrowid
         for source, result in getattr(f, "intel", {}).items():
@@ -256,6 +290,8 @@ def get_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
         fd = dict(f)
         fd["mitre"] = json.loads(fd["mitre"]) if fd["mitre"] else []
         fd["defanged"] = bool(fd["defanged"])
+        fd["partial"] = bool(fd.get("partial"))
+        fd["sources"] = json.loads(fd.get("sources") or "[]")
         intel_rows = conn.execute(
             "SELECT source, verdict, detail, checked_at FROM finding_intel WHERE finding_id = ? ORDER BY source",
             (fd["id"],),
@@ -459,6 +495,42 @@ def cache_set(conn: sqlite3.Connection, source: str, ioc_type: str, value: str, 
         "detail=excluded.detail, fetched_at=excluded.fetched_at",
         (source, ioc_type, cache_key(ioc_type, value), verdict, detail, time.time()),
     )
+    conn.commit()
+
+
+def save_intel(conn: sqlite3.Connection, finding_id: int, intel: dict) -> None:
+    """Write a finding's provider answers, replacing the answer each source gave before."""
+    for source, result in (intel or {}).items():
+        conn.execute(
+            "INSERT INTO finding_intel (finding_id, source, verdict, detail, checked_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(finding_id, source) DO UPDATE SET verdict = excluded.verdict, detail = excluded.detail, "
+            "checked_at = excluded.checked_at",
+            (finding_id, source, result.get("verdict", "unknown"), result.get("detail", ""), result.get("checked_at")),
+        )
+    conn.commit()
+
+
+def clear_intel(conn: sqlite3.Connection, analysis_id: int) -> None:
+    """Forget every provider answer of an analysis (before its lookups are run again from scratch)."""
+    conn.execute("DELETE FROM finding_intel WHERE finding_id IN (SELECT id FROM findings WHERE analysis_id = ?)",
+                 (analysis_id,))
+    conn.commit()
+
+
+def set_enrich_status(conn: sqlite3.Connection, analysis_id: int, status: str, notes: list[str] | None = None,
+                      replace_prefixes: tuple = ()) -> None:
+    """Record where the lookups of an analysis stand and add `notes` to its run notes. A note that starts
+    with one of `replace_prefixes` replaces the earlier note with that start, so a second run of the
+    lookups does not leave two "IOC check" lines."""
+    row = conn.execute("SELECT pass_log FROM analyses WHERE id = ?", (analysis_id,)).fetchone()
+    if row is None:
+        return
+    log = json.loads(row["pass_log"] or "[]")
+    if notes:
+        log = [line for line in log if not str(line).startswith(tuple(replace_prefixes))] if replace_prefixes else log
+        log += notes
+    conn.execute("UPDATE analyses SET enrich_status = ?, pass_log = ? WHERE id = ?",
+                 (status, json.dumps(log), analysis_id))
     conn.commit()
 
 
