@@ -192,6 +192,35 @@ def set_utc_offset(conn: sqlite3.Connection, offset: float) -> None:
     PlagStore.set_setting(conn, UTC_OFFSET_KEY, formatted)
 
 
+LOOKUP_URL_POLICY_KEY = "lookup_url_policy"
+NEVER_SEND_KEY = "never_send_suffixes"
+# value, what the Settings page calls it
+URL_POLICY_CHOICES = [
+    ("stripped", "The URL without its query string and credentials"),
+    ("full", "The whole URL as written"),
+    ("host", "Only the host, never the URL"),
+]
+
+
+def get_lookup_policy(conn: sqlite3.Connection | None):
+    """What may be sent to providers (PlagScope.Policy); the defaults when nothing is saved."""
+    from . import PlagScope, PlagStore
+
+    if conn is None:
+        return PlagScope.DEFAULT_POLICY
+    url = PlagStore.get_setting(conn, LOOKUP_URL_POLICY_KEY) or "stripped"
+    if url not in PlagScope.URL_POLICIES:
+        url = "stripped"
+    return PlagScope.Policy(url, PlagScope.parse_suffixes(PlagStore.get_setting(conn, NEVER_SEND_KEY) or ""))
+
+
+def set_lookup_policy(conn: sqlite3.Connection, url: str, never_send: str) -> None:
+    from . import PlagScope, PlagStore
+
+    PlagStore.set_setting(conn, LOOKUP_URL_POLICY_KEY, url if url in PlagScope.URL_POLICIES else "stripped")
+    PlagStore.set_setting(conn, NEVER_SEND_KEY, ", ".join(PlagScope.parse_suffixes(never_send)))
+
+
 def format_utc_offset(offset: float) -> str:
     sign = "+" if offset >= 0 else "-"
     magnitude = abs(offset)

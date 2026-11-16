@@ -79,6 +79,33 @@
   </form>
 </div>
 
+<div class="settings-section" id="lookupSection">
+  <h3>Lookups</h3>
+  <p class="lede">What a threat-intel provider is told. Private, loopback and documentation addresses, internal names, URL templates and values the scanner doubts are never sent, whatever is chosen here.</p>
+  <form method="post" action="{{ url_for('settings') }}" class="settings-form">
+    <input type="hidden" name="form" value="lookups" />
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+    <div class="settings-row">
+      <label for="lookup_url_policy">Sent of a URL</label>
+      <select id="lookup_url_policy" name="lookup_url_policy">
+        {% for value, label in url_policy_choices %}
+        <option value="{{ value }}" {{ 'selected' if lookup_policy.url == value }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <span class="field-hint">a query string can hold a token</span>
+    </div>
+    <div class="settings-row">
+      <label for="never_send">Never send names ending in</label>
+      <input type="text" id="never_send" name="never_send" value="{{ lookup_policy.never_send | join(', ') }}"
+             placeholder="corp.example, lab" />
+      <span class="field-hint">always kept: {{ internal_suffixes | join(', ') }}</span>
+    </div>
+    <div class="settings-actions">
+      <button type="submit" class="btn btn-custom" data-busy="Saving lookup settings…">Save Lookup Settings</button>
+    </div>
+  </form>
+</div>
+
 <div class="settings-section" id="cyberchefSection">
   <h3>CyberChef (offline)</h3>
   {% if cyberchef %}

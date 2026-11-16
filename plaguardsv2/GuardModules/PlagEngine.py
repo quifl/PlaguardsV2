@@ -428,7 +428,8 @@ def run_analysis(
     if skip_intel:
         pass_log.append("Threat-intel and geolocation lookups skipped at your request")
     else:
-        PlagIntel.enrich(findings, conn=conn, use_cache=use_cache)
+        sent: dict = {}
+        PlagIntel.enrich(findings, conn=conn, use_cache=use_cache, sent_out=sent)
         # "scope" is written when an indicator is ruled out before any
         # provider is called, so it must not count as queried.
         checked = sum(
@@ -439,6 +440,7 @@ def run_analysis(
             f"IOC check: {checked} of {len(findings)} indicator(s) queried against "
             f"the configured threat-intel providers"
         )
+        pass_log.append(PlagIntel.sent_note(sent))
         geo = PlagGeo.enrich(findings, conn=conn)
         located = sum(1 for r in geo.values() if r.get("country") or r.get("city"))
         if geo:

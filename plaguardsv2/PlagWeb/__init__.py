@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Flask, Response, flash, g, jsonify, redirect, render_template, request, url_for
 
 from ..GuardModules import PlagBatch, PlagConfig, PlagEngine, PlagFilter, PlagGrep, PlagIntel, PlagReport
-from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagSanitize, PlagStore, PlagTable
+from ..GuardModules import PlagGeo, PlagLinks, PlagMagic, PlagSanitize, PlagScope, PlagStore, PlagTable
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
@@ -607,6 +607,13 @@ def create_app(db_path: str | None = None) -> Flask:
                 for kind in missing:
                     flash(f"No GeoLite2 {PlagGeo.DATABASE_LABELS[kind]} database found at that path; "
                           f"addresses won't be located from it until one is.", "error")
+            elif form_type == "lookups":
+                url_policy = request.form.get("lookup_url_policy", "stripped")
+                if url_policy not in PlagScope.URL_POLICIES:
+                    flash("Choose one of the listed options for what is sent of a URL.", "error")
+                else:
+                    PlagConfig.set_lookup_policy(conn, url_policy, request.form.get("never_send", ""))
+                    flash("Lookup settings saved.", "success")
             elif form_type == "clear_history":
                 PlagStore.delete_all_analyses(conn)
                 flash("All analysis history cleared.", "success")
@@ -641,6 +648,9 @@ def create_app(db_path: str | None = None) -> Flask:
             analyst_name=PlagConfig.get_analyst_name(conn),
             utc_offset=PlagConfig.get_utc_offset(conn),
             geoip_db_paths=PlagConfig.get_geoip_db_paths(conn),
+            lookup_policy=PlagConfig.get_lookup_policy(conn),
+            url_policy_choices=PlagConfig.URL_POLICY_CHOICES,
+            internal_suffixes=PlagScope.INTERNAL_SUFFIXES,
         )
 
     return app
