@@ -69,6 +69,59 @@ agrees on 10,453, declines 1,947, and is wrong on none.
 - **The resolved-variables table and the readable script agree**: both come
   from the same evaluator.
 
+### Indicators: a shape is not enough
+
+Measured on 50 scripts that ship with Windows: 65 "domains", 42 of them
+property accesses, became 7, all real hosts; 78 values that would have been
+sent to providers became 18.
+
+- **A property access is not a domain.** `$file.Name`, `$uri.Host`,
+  `[System.IO.Stream]`, `this.name = name` and `Operation.Validation.Info` were
+  reported as domains and sent to providers. A dotted name is now a domain
+  only when nothing next to it says property, method, type, namespace or file
+  path, and in JScript and VBScript only inside a string or a comment.
+- **Every delegated top-level domain is known.** The scanner knew about 120
+  endings and dropped the rest, so `.cyou`, `.su`, `.eu`, `.to`, `.pro` and
+  `.click` hosts were missed. The IANA list is bundled. A name with an ending
+  outside the short list needs evidence (a URL or email host, a quoted value
+  on its own, a network command on the line), and an ending that is also a
+  file extension, such as `.zip`, needs more.
+- **Version numbers and OIDs are not addresses.** `Version=4.0.0.0` and
+  `1.3.6.1.5.5.7.3.2` no longer produce IP findings.
+- **Registry keys.** The PowerShell drive form (`HKCU:\...`) and
+  `Registry::HKEY_...` are read, a quoted key keeps its spaces, and the value
+  name is captured. Every key used to be labelled T1547.001 at medium
+  severity; a key now maps by what it is (Run, Image File Execution Options,
+  Winlogon, service, COM class, Defender and AMSI settings) and a key of no
+  known class is T1112 when written and nothing when read.
+- **`HTTP/1.1` is not a User-Agent, and a 16-digit number is not a hash.** A
+  partial hash needs letters, digits and a hash word on its line or in the
+  comment above it.
+- **New findings.** URLs with `ws`, `wss`, `tcp`, `udp`, `sftp`, `ftps`,
+  `smb`, `ldap`, `ssh` and `file` schemes; addresses written as integers, hex
+  or octal (`http://3325256709/`); the endpoint of a socket call
+  (`TCPClient('203.0.113.7', 4444)`); named pipes; CVE identifiers; version 3
+  onion names; and URLs on bot APIs, webhooks, paste, tunnel, file-hosting,
+  link-shortening and address-lookup services, each with its role.
+- **`http://$server/x` is a template, not a URL.** A URL with a part the
+  script fills in at run time is listed as a *URL template* and never looked
+  up.
+- **A finding says how sure it is and what the value is used for.** Each one
+  carries a confidence, the line, the number of occurrences, the texts that
+  produced it, the steps to its layer and, where the script shows it, a role.
+  Severity follows the role: a URL whose content is fetched and run is medium,
+  not informational. The JSON output has the fields and the command line
+  prints the role. The dashboard and the reports do not show them yet.
+- **Doubtful and unfinished values are never looked up**: findings of low
+  confidence, URL templates, onion names, and URLs of a scheme the providers
+  do not index.
+- **File hashes link to their provider pages.** MD5, SHA-1 and SHA-256
+  findings had no link to VirusTotal, MalwareBazaar, OTX or Pulsedive.
+
+Changed on purpose: a hex run with no hash word near it is no longer a
+*partial hash*, and a registry key that is only read is no longer medium
+severity.
+
 ### Security
 
 - **The dashboard listens on this computer only, unless you say otherwise.**

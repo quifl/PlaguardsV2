@@ -231,9 +231,9 @@
       <div class="card-body">
   <ol>
     <li>Every finding is a card color-coded by severity: IPv4 and IPv6 addresses, domains,
-      URLs, hashes, registry keys, mutexes, User-Agents, crypto wallets, Windows and UNC
-      paths, scheduled-task and service names, and suspicious code signatures. High-severity
-      cards start open.</li>
+      URLs, hashes, registry keys, mutexes, named pipes, User-Agents, crypto wallets, Windows
+      and UNC paths, scheduled-task and service names, CVE identifiers, and suspicious code
+      signatures. High-severity cards start open.</li>
     <li>Click a card to see its <strong>context</strong> (the surrounding source), its
       <strong>MITRE ATT&amp;CK</strong> technique where one maps cleanly, and threat intel.</li>
     <li><strong>Expand all</strong> / <strong>Collapse all</strong> work through the list quickly.</li>
@@ -266,7 +266,8 @@
       for the per-provider breakdown. <strong>Click any row</strong> to open that provider's own
       page for the indicator in a new tab.</li>
     <li>Reserved or non-routable values are marked <em>Not applicable</em> with the reason,
-      instead of being queried pointlessly.</li>
+      instead of being queried pointlessly. So are values the scanner doubts are indicators
+      at all, and a URL with a part the script fills in at run time.</li>
     <li>Results are cached locally, so re-running the same sample doesn't spend your quota
       twice. <span class="mono">--no-cache</span> on the CLI bypasses that.</li>
   </ol>

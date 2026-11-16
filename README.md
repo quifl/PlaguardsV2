@@ -176,10 +176,16 @@ each recipe opens in CyberChef unchanged.
 
 - IPv4 and IPv6 addresses, domains, URLs, email addresses, and MD5, SHA-1 and
   SHA-256 hashes, including defanged forms such as `1[.]2[.]3[.]4` and
-  `hxxp://`.
-- Registry keys, mutexes, User-Agents, `ip:port` pairs, crypto wallets,
-  Windows and UNC paths, and scheduled task and service names, including ones
-  assembled while the script runs.
+  `hxxp://`. URLs may use `http`, `https`, `ftp`, `ftps`, `sftp`, `ws`, `wss`,
+  `tcp`, `udp`, `smb`, `ldap`, `ssh` or `file`.
+- Addresses written as numbers: `http://3325256709/`, `http://0xC6.0x33.0x64.0x05/`
+  and `http://0306.063.0144.05/` are all reported as `198.51.100.5`.
+- Endpoints named in a socket call, such as `TCPClient('203.0.113.7', 4444)`,
+  as `ip:port`.
+- Registry keys in all three spellings (`HKLM\...`, `HKCU:\...`,
+  `Registry::HKEY_...`), mutexes, named pipes, User-Agents, crypto wallets,
+  Windows and UNC paths, scheduled task and service names, CVE identifiers and
+  version 3 onion names, including ones assembled while the script runs.
 - Signatures for download cradles, in-memory execution, living-off-the-land
   binaries, persistence, AMSI references and hidden windows, each tagged with
   its MITRE ATT&CK technique.
@@ -188,11 +194,47 @@ each recipe opens in CyberChef unchanged.
   of every other scan. PlaguardsV2 reads the certificate; it does not verify
   the signature or the chain, and the finding is not a statement about trust.
 
+**A shape is not enough.** `$file.Name`, `System.IO` and `payload.zip` have the
+shape of a domain, `Version=4.0.0.0` the shape of an address, `HTTP/1.1` the
+shape of a User-Agent. The scanner reads the text around a match before it
+reports one:
+
+- A dotted name is a domain when it ends in a top-level domain from the
+  bundled IANA list and nothing next to it says property, method, type,
+  namespace or file path. In JScript and VBScript it must sit in a string or a
+  comment.
+- Endings outside a short list of common ones (`.cyou`, `.click`, `.zone`)
+  need evidence: the name is the host of a URL or an email address, a quoted
+  value on its own, or on a line with a network command. In JScript a quoted
+  name alone (`"suppress.click"` is an event name) gets low confidence and is
+  not looked up. Endings that are also
+  file extensions (`.zip`, `.mov`, `.py`, `.sh`) count only as the host of a
+  URL or an email address, or as the name handed to a lookup or a connection.
+- Four dotted numbers are not an address when they are part of a longer
+  dotted number (an OID) or follow a version word.
+- A hex run shorter than a digest is a partial hash only when it has letters
+  and digits and the line, or the comment above it, talks about hashes.
+
+**What a finding carries.** Besides its type, value, severity and technique,
+each finding has a confidence (`high`, `medium`, `low`), the line it is on, how
+often it occurs, which text produced it (the original, the deobfuscated text,
+or a traced variable), the steps that led to its layer, and a role where the
+script shows one: *download source*, *upload destination*, *socket endpoint*,
+*persistence key*, *paste service*, *command and control or exfiltration
+service* and others. These are in the JSON output; the command line prints the
+role. Severity follows the role: a URL that is only named is informational, a
+URL that is fetched is low, and a URL whose content is fetched and run is
+medium. A registry key maps to ATT&CK by what it is (a Run key is T1547.001,
+an Image File Execution Options key T1546.012, a service key T1543.003) and a
+key of no known class is T1112 only when the script writes to it.
+
 A value is reported only when it is whole. The pieces a script builds a value
 from (`http://cdn.examp` and `le.invalid` kept in two variables, the stages of
 a string that grows by `+=`) and the operands of a construction that could not
 be resolved (`'http://t4' + $x`) are left out of the findings, listed under
 `suppressed_fragments` in the JSON and in the run notes, and never looked up.
+A URL with a part the script fills in at run time (`http://$server/x`,
+`http://%HOST%/x`, `http://{0}/x`) is listed as a *URL template*.
 
 ## Using the dashboard
 
@@ -265,6 +307,10 @@ provider's rate limit is respected. VirusTotal's free tier allows 4 requests a
 minute; with a premium key, set `VT_REQUESTS_PER_MINUTE` in `.env`. Answers are
 cached for a day, so analyzing a sample again costs no quota. Reserved and
 private addresses are marked *not applicable* instead of being looked up.
+So are URL templates, findings of low confidence (a 32-character hex run next
+to the word `key`, for example), onion names, and URLs of a scheme other than
+`http`, `https` and `ftp`; the host of such a URL is still looked up as a domain
+or an address.
 
 > [!WARNING]
 > Keys are stored in the local SQLite database on the machine running
@@ -461,3 +507,5 @@ On the foundation laid by **Plaguards v1**: [github.com/baycysec/plaguards](http
 IP geolocation is inspired by [HolmesGeo](https://github.com/jon-brandy/HolmesGeo).
 
 The optional offline decoder is [CyberChef](https://github.com/gchq/CyberChef) by GCHQ, Apache License 2.0. It is downloaded at install time, not redistributed in this repository.
+
+The list of top-level domains (`plaguardsv2/GuardModules/iana_tlds.txt`) is IANA's [tlds-alpha-by-domain.txt](https://data.iana.org/TLD/tlds-alpha-by-domain.txt), version 2026111600, unchanged. To update it, replace the file with a newer copy.
