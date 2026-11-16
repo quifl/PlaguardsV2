@@ -13,7 +13,7 @@ from __future__ import annotations
 from urllib.parse import quote, quote_plus
 
 # The IOC types PlagGrep produces that map onto a provider lookup at all.
-_HASH_TYPES = {"hash", "md5", "sha1", "sha256", "hash_partial"}
+_HASH_TYPES = {"hash", "md5", "sha1", "sha256", "hash_md5", "hash_sha1", "hash_sha256", "hash_partial"}
 _HOST_TYPES = {"domain", "hostname"}
 
 
