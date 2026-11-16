@@ -419,12 +419,7 @@ def create_app(db_path: str | None = None) -> Flask:
         if data is None:
             return render_template("404.html"), 404
 
-        hosts = [
-            str(finding.get("value", "")).rsplit(":", 1)[0] if finding.get("type") == "ip_port"
-            else str(finding.get("value", ""))
-            for finding in data["findings"] if finding.get("type") in ("ip", "ip_port")
-        ]
-        rows = PlagTable.build_rows(data, PlagGeo.locate_many(hosts, conn))
+        rows = PlagTable.build_rows(data, PlagReport.geo_for_findings(data["findings"], conn, analysis_id))
         stem = f"plaguardsv2-findings-{analysis_id}"
         if fmt == "csv":
             # Bare mimetype only: Flask appends "; charset=utf-8" to any
@@ -613,6 +608,7 @@ def create_app(db_path: str | None = None) -> Flask:
                     flash("Choose one of the listed options for what is sent of a URL.", "error")
                 else:
                     PlagConfig.set_lookup_policy(conn, url_policy, request.form.get("never_send", ""))
+                    PlagConfig.set_reverse_dns(conn, request.form.get("reverse_dns") == "on")
                     flash("Lookup settings saved.", "success")
             elif form_type == "clear_history":
                 PlagStore.delete_all_analyses(conn)
@@ -649,6 +645,7 @@ def create_app(db_path: str | None = None) -> Flask:
             utc_offset=PlagConfig.get_utc_offset(conn),
             geoip_db_paths=PlagConfig.get_geoip_db_paths(conn),
             lookup_policy=PlagConfig.get_lookup_policy(conn),
+            reverse_dns=PlagConfig.get_reverse_dns(conn),
             url_policy_choices=PlagConfig.URL_POLICY_CHOICES,
             internal_suffixes=PlagScope.INTERNAL_SUFFIXES,
         )

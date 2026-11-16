@@ -100,6 +100,15 @@
              placeholder="corp.example, lab" />
       <span class="field-hint">always kept: {{ internal_suffixes | join(', ') }}</span>
     </div>
+    <div class="settings-row">
+      <span>Host names of addresses</span>
+      <label class="check">
+        <input type="checkbox" name="reverse_dns" {{ 'checked' if reverse_dns }} />
+        <span class="check-box"></span>
+        <span class="check-label">Ask for the host name of each public address (reverse DNS)</span>
+      </label>
+      <span class="field-hint">the question goes to the name server of the address</span>
+    </div>
     <div class="settings-actions">
       <button type="submit" class="btn btn-custom" data-busy="Saving lookup settings…">Save Lookup Settings</button>
     </div>

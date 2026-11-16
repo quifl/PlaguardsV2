@@ -474,23 +474,26 @@ def _from_ipinfo(value: str, token: str) -> dict | None:
     }
 
 
-def _sources(conn) -> tuple[dict, str]:
-    """The configured GeoLite2 paths and ipinfo token, read on the caller's thread."""
+def _sources(conn) -> tuple[dict, str, bool]:
+    """The configured GeoLite2 paths, the ipinfo token and whether reverse DNS is on, read on the
+    caller's thread."""
     configured = PlagConfig.get_geoip_db_paths(conn)
     token = PlagConfig.get_api_key(conn, "ipinfo") if conn is not None else ""
-    return configured, token or ""
+    return configured, token or "", PlagConfig.get_reverse_dns(conn)
 
 
-def locate(value: str, conn=None) -> dict:
+def locate(value: str, conn=None, network: bool = True) -> dict:
     """Everything we can say about one address.
 
     Always returns the full field set so callers - the report, the CSV
-    export - never have to special-case a missing key.
+    export - never have to special-case a missing key. With `network=False`
+    only the local GeoLite2 databases are read: nothing is asked of ipinfo
+    and no PTR record is resolved.
     """
-    return _locate(value, *_sources(conn))
+    return _locate(value, *_sources(conn), network)
 
 
-def locate_many(values, conn=None) -> dict:
+def locate_many(values, conn=None, network: bool = True) -> dict:
     """`{address: locate() record}` for every distinct address, located in parallel.
 
     Reverse DNS and ipinfo both wait on the network, so a report with a dozen
@@ -498,14 +501,14 @@ def locate_many(values, conn=None) -> dict:
     calling thread, because the database connection belongs to it.
     """
     unique = list(dict.fromkeys(v for v in values if v))
-    configured, token = _sources(conn)
-    if len(unique) < 2:
-        return {v: _locate(v, configured, token) for v in unique}
+    configured, token, rdns = _sources(conn)
+    if len(unique) < 2 or not network:
+        return {v: _locate(v, configured, token, rdns, network) for v in unique}
     with ThreadPoolExecutor(max_workers=min(8, len(unique)), thread_name_prefix="plaguards-geo") as pool:
-        return dict(zip(unique, pool.map(lambda v: _locate(v, configured, token), unique), strict=True))
+        return dict(zip(unique, pool.map(lambda v: _locate(v, configured, token, rdns, True), unique), strict=True))
 
 
-def _locate(value: str, configured: dict, token: str) -> dict:
+def _locate(value: str, configured: dict, token: str, rdns: bool = False, network: bool = True) -> dict:
     result = {name: "" for name in FIELDS}
     result["ip"] = value
     result["category"] = category(value)
@@ -520,7 +523,10 @@ def _locate(value: str, configured: dict, token: str) -> dict:
         result["note"] = f"{result['category']} address: no public geolocation"
         return result
 
-    result["reverse_dns"] = reverse_dns(value)
+    # A PTR query goes to the name server of whoever holds the address, who may be the sample's author:
+    # it is asked only when Settings says so, and never while a report or an export is built.
+    if rdns and network:
+        result["reverse_dns"] = reverse_dns(value)
 
     if any(configured.values()):
         dbs = {
@@ -534,6 +540,9 @@ def _locate(value: str, configured: dict, token: str) -> dict:
             return result
         result["note"] = "GeoLite2 database configured but unreadable"
 
+    if token and not network:
+        result["note"] = result["note"] or "not located: lookups did not run for this analysis"
+        return result
     if token:
         found = _from_ipinfo(value, token)
         if found and "error" in found:

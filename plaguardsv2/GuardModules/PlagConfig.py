@@ -202,6 +202,22 @@ URL_POLICY_CHOICES = [
 ]
 
 
+REVERSE_DNS_KEY = "reverse_dns"
+
+
+def get_reverse_dns(conn: sqlite3.Connection | None) -> bool:
+    """Whether the host name of an address is asked for (a PTR query). Off unless turned on in Settings."""
+    from . import PlagStore
+
+    return conn is not None and PlagStore.get_setting(conn, REVERSE_DNS_KEY) == "1"
+
+
+def set_reverse_dns(conn: sqlite3.Connection, on: bool) -> None:
+    from . import PlagStore
+
+    PlagStore.set_setting(conn, REVERSE_DNS_KEY, "1" if on else "0")
+
+
 def get_lookup_policy(conn: sqlite3.Connection | None):
     """What may be sent to providers (PlagScope.Policy); the defaults when nothing is saved."""
     from . import PlagScope, PlagStore

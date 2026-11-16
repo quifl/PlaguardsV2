@@ -474,6 +474,8 @@ def run_analysis(
             pipeline=pipeline,
             layers_json=json.dumps(layers) if layers else "",
         )
+        # Where the addresses were when this ran: reports and exports print the stored record.
+        PlagStore.save_geo(conn, analysis_id, geo)
         if prune:
             PlagStore.prune_old_history(conn, PlagConfig.get_history_limit(conn))
 

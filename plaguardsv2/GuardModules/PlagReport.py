@@ -16,7 +16,7 @@ import pypdf
 from xhtml2pdf import pisa
 
 from . import (PlagCharts, PlagConfig, PlagEncode, PlagExplain, PlagGeo, PlagGrep,
-               PlagMitre, PlagSanitize, PlagWatermark, PlagVerdict)
+               PlagMitre, PlagSanitize, PlagStore, PlagVerdict, PlagWatermark)
 
 # Joining the front matter to the body makes pypdf compare annotation lists and warn ("Annotation sizes
 # differ") on every report. The PDFs are made here, the warning says nothing about them, and left alone
@@ -195,12 +195,17 @@ def _geo_host(finding: dict) -> str:
     return value.rsplit(":", 1)[0] if finding.get("type") == "ip_port" else value
 
 
-def _geo_for_findings(findings: list[dict], conn) -> dict[str, dict]:
-    """Geolocation for every address among the findings, computed live -
-    the same approach the spreadsheet export already uses, so a report run
-    before a GeoIP database was configured still comes back enriched."""
+def geo_for_findings(findings: list[dict], conn, analysis_id=None) -> dict[str, dict]:
+    """Where each address among the findings is, without asking anyone.
+
+    What was stored when the analysis was enriched is printed as it is. An
+    address with nothing stored (lookups were skipped, or the analysis is
+    older than this table) is read from the local GeoLite2 databases only.
+    Building a report or an export never sends a DNS query or an HTTP request."""
     hosts = [_geo_host(f) for f in findings if f.get("type") in ("ip", "ip_port")]
-    return PlagGeo.locate_many(hosts, conn)
+    stored = PlagStore.get_geo(conn, analysis_id) if conn is not None and analysis_id else {}
+    missing = [h for h in hosts if h not in stored]
+    return {**PlagGeo.locate_many(missing, conn, network=False), **{h: stored[h] for h in hosts if h in stored}}
 
 
 def _resolved_row(name: str, value) -> dict:
@@ -346,7 +351,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
             if row.get("checked_at"):
                 moment = datetime.fromtimestamp(row["checked_at"], tz=timezone.utc) + timedelta(hours=utc_offset)
                 row["as_of"] = f"{moment.strftime('%Y-%m-%d %H:%M')} ({tz})"
-    geo_map = _geo_for_findings(findings, conn)
+    geo_map = geo_for_findings(findings, conn, analysis.get("id"))
     for f in findings:
         f["geo_rows"] = PlagGeo.describe(geo_map.get(_geo_host(f))) if f.get("type") in ("ip", "ip_port") else []
     severity_counts = _severity_counts(findings)

@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS intel_cache (
     PRIMARY KEY (source, ioc_type, value)
 );
 
+-- Where an address was when the analysis ran: reports and exports print this, they never ask again.
+CREATE TABLE IF NOT EXISTS finding_geo (
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+    ip TEXT NOT NULL,
+    record TEXT NOT NULL,
+    located_at REAL NOT NULL,
+    PRIMARY KEY (analysis_id, ip)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -451,6 +460,24 @@ def cache_set(conn: sqlite3.Connection, source: str, ioc_type: str, value: str, 
         (source, ioc_type, cache_key(ioc_type, value), verdict, detail, time.time()),
     )
     conn.commit()
+
+
+def save_geo(conn: sqlite3.Connection, analysis_id: int, records: dict) -> None:
+    """Store `{address: location record}` for an analysis, replacing what was stored for those addresses."""
+    now = time.time()
+    for ip, record in (records or {}).items():
+        conn.execute(
+            "INSERT INTO finding_geo (analysis_id, ip, record, located_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(analysis_id, ip) DO UPDATE SET record = excluded.record, located_at = excluded.located_at",
+            (analysis_id, ip, json.dumps(record), now),
+        )
+    conn.commit()
+
+
+def get_geo(conn: sqlite3.Connection, analysis_id: int) -> dict:
+    """`{address: location record}` as stored when the analysis was enriched; empty when it never was."""
+    rows = conn.execute("SELECT ip, record FROM finding_geo WHERE analysis_id = ?", (analysis_id,)).fetchall()
+    return {r["ip"]: json.loads(r["record"]) for r in rows}
 
 
 def get_setting(conn: sqlite3.Connection, key: str) -> str | None:
