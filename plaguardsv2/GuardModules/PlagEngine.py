@@ -170,6 +170,10 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
         partial |= masked.partial
         group = PlagGrep.scan(art.content, masked.text, PlagTrace.enrichment_text(traced, masked.hidden),
                               sources_out=found_in, trim_escapes=True, signature_blocks=True)
+        if masked.text is not art.final:
+            for f in group:             # a path that ran into a blanked edge ends in the blanks: not part of it
+                if f.type in ("file_path", "unc_path"):
+                    f.value = f.value.rstrip()
         for key, labels in found_in.items():
             sources.setdefault(key, set()).update(labels)
         groups.append(group)
