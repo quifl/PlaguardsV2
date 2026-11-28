@@ -7,14 +7,18 @@ knows it by. A run is decoded here only to be hashed: nothing is written to
 disk, loaded or run, and the bytes are never sent anywhere. Providers are
 asked about the hash.
 
-A run counts only when its bytes start with the header of a known file type.
-For a Windows executable the header must also point at a "PE" signature, so
-two letters at the start of random bytes do not make a payload.
+A run counts only when its bytes start with the header of a known file type
+and the file is whole: a Windows executable's section table must lie inside
+the bytes and every section's data end within them, an archive must have its
+end record, and so on. A piece of a payload that a script splits over several
+strings has the header and not the rest, and its hash would match no file.
+Base64 wrapped over several lines of one width is read as the one run it is.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import hashlib
 import re
 from dataclasses import dataclass
@@ -79,6 +83,98 @@ def identify(raw: bytes) -> str | None:
     return None
 
 
+def _int(raw: bytes, at: int, size: int) -> int:
+    return int.from_bytes(raw[at:at + size], "little")
+
+
+def _pe_whole(raw: bytes) -> bool:
+    """The section table is inside the bytes and no section's data ends past them."""
+    pe = _int(raw, 0x3C, 4)
+    sections, optional = _int(raw, pe + 6, 2), _int(raw, pe + 20, 2)
+    table = pe + 24 + optional
+    if not 1 <= sections <= 96 or table + 40 * sections > len(raw):
+        return False
+    end = max((_int(raw, h + 20, 4) + _int(raw, h + 16, 4)
+               for h in range(table, table + 40 * sections, 40) if _int(raw, h + 16, 4)), default=0)
+    return 0 < end <= len(raw)
+
+
+def _elf_whole(raw: bytes) -> bool:
+    """The section header table (or, without one, the program header table) is inside the bytes."""
+    if raw[4] not in (1, 2) or raw[5] != 1:             # 32 or 64 bit, little endian
+        return False
+    wide = raw[4] == 2
+    shoff, shentsize, shnum = (_int(raw, 0x28, 8), _int(raw, 0x3A, 2), _int(raw, 0x3C, 2)) if wide else \
+        (_int(raw, 0x20, 4), _int(raw, 0x2E, 2), _int(raw, 0x30, 2))
+    if shoff:
+        return shoff + shentsize * shnum <= len(raw)
+    phoff, phentsize, phnum = (_int(raw, 0x20, 8), _int(raw, 0x36, 2), _int(raw, 0x38, 2)) if wide else \
+        (_int(raw, 0x1C, 4), _int(raw, 0x2A, 2), _int(raw, 0x2C, 2))
+    return 0 < phoff and phoff + phentsize * phnum <= len(raw)
+
+
+def whole(raw: bytes, kind: str) -> bool:
+    """Is `raw`, which starts like a file of `kind`, the whole file and not a piece of it?"""
+    if kind == "pe":
+        return _pe_whole(raw)
+    if kind == "elf":
+        return _elf_whole(raw)
+    if kind == "zip":
+        end = raw.rfind(b"PK\x05\x06", max(0, len(raw) - 65_557))
+        return end >= 0 and end + 22 <= len(raw)
+    if kind == "pdf":
+        return b"%%EOF" in raw[-1024:]
+    if kind == "rtf":
+        return raw.rstrip().endswith(b"}")
+    if kind == "ole":
+        return len(raw) % 512 == 0
+    return False
+
+
+# Base64 wrapped over lines: each line holds one width of the alphabet, the last may be shorter.
+_B64_LINE_RE = re.compile(r"[ \t]*([A-Za-z0-9+/]+={0,2})[ \t]*\r?")
+_WRAPPED_PROBE_RE = re.compile(r"^[ \t]*[A-Za-z0-9+/]{32,}={0,2}[ \t]*\r?$", re.MULTILINE)
+MIN_LINE = 32
+
+
+def _wrapped_runs(text: str) -> list[tuple[str, int, int]]:
+    """(run, start, end) for every Base64 block wrapped over two or more lines of one width, joined into one
+    run. One pass over the lines; a text with no line of the right shape is not split at all."""
+    if _WRAPPED_PROBE_RE.search(text) is None:
+        return []
+    found: list[tuple[str, int, int]] = []
+    block: list[str] = []
+    width = first = offset = 0
+
+    def close(end: int) -> None:
+        nonlocal block, width
+        if len(block) >= 2 and sum(len(piece) for piece in block) >= 172:
+            found.append(("".join(block), first, end))
+        block, width = [], 0
+
+    for line in text.split("\n"):
+        end_of_line = offset + len(line)
+        match = _B64_LINE_RE.fullmatch(line)
+        token = match.group(1) if match else ""
+        if not token:
+            close(offset)
+        elif not block:
+            if len(token) >= MIN_LINE and "=" not in token:
+                block, width, first = [token], len(token), offset
+        elif len(token) == width and "=" not in token:
+            block.append(token)
+        elif len(token) <= width:                       # the last line: shorter, or padded
+            block.append(token)
+            close(end_of_line)
+        else:
+            close(offset)
+            if len(token) >= MIN_LINE and "=" not in token:
+                block, width, first = [token], len(token), offset
+        offset = end_of_line + 1
+    close(len(text))
+    return found
+
+
 def _b64(run: str) -> bytes | None:
     core = run.rstrip("=")
     if len(core) % 4 == 1:
@@ -120,40 +216,55 @@ def _context(text: str, start: int, end: int) -> str:
     return f"{head}{run}" + ("..." if end - start > 48 else "")
 
 
+def _runs(text: str):
+    """(run, start, end, decoder, how, minimum bytes) for every candidate run of a text: Base64 wrapped over
+    lines first, then the single-line forms, leaving out a single-line run inside a wrapped block (it is one
+    line of a larger file)."""
+    wrapped = _wrapped_runs(text)
+    for run, start, end in wrapped:
+        yield run, start, end, _b64, "Base64 text wrapped over lines", 4 / 3
+    starts = [start for _run, start, _end in wrapped]        # in text order, disjoint: a binary search finds the block
+    ends = [end for _run, _start, end in wrapped]
+    for pattern, decode, how, ratio in _FORMS:
+        if pattern is _BYTE_LIST_RE and text.count(",") < MIN_BYTES:
+            continue
+        for m in pattern.finditer(text):
+            at = bisect.bisect_right(starts, m.start()) - 1
+            if at >= 0 and m.start() < ends[at]:
+                continue
+            yield m.group(0), m.start(), m.end(), decode, how, ratio
+
+
 def scan(texts: list[tuple[str, str]]) -> list[Payload]:
-    """Every file a text carries, as (layer path, text) pairs are read in order; each file once."""
+    """Every whole file a text carries, as (layer path, text) pairs are read in order; each file once."""
     found: dict[str, Payload] = {}
     budget = MAX_DECODED_BYTES
     for layer, text in texts:
         if not text or budget <= 0:
             continue
-        for pattern, decode, how, ratio in _FORMS:
-            if pattern is _BYTE_LIST_RE and text.count(",") < MIN_BYTES:
+        for run, start, end, decode, how, ratio in _runs(text):
+            # A list has one byte per comma-separated item; an encoded run, a fixed number per byte.
+            short = run.count(",") + 1 < MIN_BYTES if ratio is None else len(run) / ratio < MIN_BYTES
+            if short:
                 continue
-            for m in pattern.finditer(text):
-                run = m.group(0)
-                # A list has one byte per comma-separated item; an encoded run, a fixed number per byte.
-                short = run.count(",") + 1 < MIN_BYTES if ratio is None else len(run) / ratio < MIN_BYTES
-                if short:
+            budget -= len(run)
+            if budget <= 0 or len(found) >= MAX_PAYLOADS:
+                break
+            raw = decode(run)
+            if not raw:
+                continue
+            kind, described = identify(raw), how
+            if kind is None or not whole(raw, kind):
+                inflated, _why = PlagEncode.bounded_decompress(raw, MAX_INFLATED, MAX_INFLATE_RATIO)
+                if inflated is None:
                     continue
-                budget -= len(run)
-                if budget <= 0 or len(found) >= MAX_PAYLOADS:
-                    break
-                raw = decode(run)
-                if not raw:
+                raw, kind, described = inflated, identify(inflated), f"{how}, then decompressed"
+                if kind is None or not whole(raw, kind):
                     continue
-                kind, described = identify(raw), how
-                if kind is None:
-                    inflated, _why = PlagEncode.bounded_decompress(raw, MAX_INFLATED, MAX_INFLATE_RATIO)
-                    if inflated is None:
-                        continue
-                    raw, kind, described = inflated, identify(inflated), f"{how}, then decompressed"
-                    if kind is None:
-                        continue
-                digest = hashlib.sha256(raw).hexdigest()
-                if digest not in found:
-                    found[digest] = Payload(digest, len(raw), kind, described, layer,
-                                            _context(text, m.start(), m.end()), run[:96])
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest not in found:
+                found[digest] = Payload(digest, len(raw), kind, described, layer,
+                                        _context(text, start, end), run[:96])
     return list(found.values())
 
 
