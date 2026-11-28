@@ -9,6 +9,7 @@ import sys
 import click
 
 from .GuardModules import (
+    PlagAssessment,
     PlagConfig,
     PlagEngine,
     PlagEvidence,
@@ -119,6 +120,8 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
 
     if json_path:
         payload = _json_safe(result)
+        # The assessment follows the analyst's triage, so it is read from the stored copy when there is one.
+        payload["assessment"] = PlagAssessment.assess(stored or result)
         if stored:
             # Matched by indicator, since the database returns findings sorted by severity.
             verdicts = {(f["type"], f["value"]): f.get("triage_status") for f in stored["findings"]}
@@ -207,6 +210,17 @@ def _print_summary(result: dict) -> None:
             f"[{click.style(f.severity.upper(), fg=sev_color)}] "
             f"{f.type:<11} {PlagSanitize.visible(f.value)[:60]:<60} mitre={mitre}{notes} {intel_str}"
         )
+    _print_assessment(PlagAssessment.assess(result))
+
+
+def _print_assessment(assessment: dict) -> None:
+    score = assessment["score"]
+    click.echo(click.style("\n--- Assessment (an aid, not a verdict) ---", bold=True))
+    click.echo(f"Score {score['value']} of {score['scale']} ({score['band']}). Stages: {assessment['chain_text']}")
+    for factor in score["factors"]:
+        click.echo(f"  +{factor['points']:<3} {PlagSanitize.visible(factor['factor'])}")
+    for note in assessment["unresolved"]:
+        click.echo(f"  not resolved: {PlagSanitize.visible(note['text'])}")
 
 
 def _print_explain(layers: dict) -> None:

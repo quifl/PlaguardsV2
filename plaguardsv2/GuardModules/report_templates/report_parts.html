@@ -79,12 +79,79 @@ not open them on a machine you do not trust. Everything else in this report is d
 {% endif %}
 {% endmacro %}
 
-{% macro conclusion_box(conclusion) %}
-{% if conclusion %}
-<h2>Analyst conclusion</h2>
+{% macro assessment_section(a) %}
+<h2 class="pb">Assessment</h2>
+<div class="note" style="margin-top:2px;">{{ a.label }}</div>
+
+<h3>Evidence</h3>
+<div class="subtitle">The stages the input went through, and what the tool could not read. Facts, not judgements.</div>
 <table class="grid">
-  <tr><td>{% for line in conclusion.lines %}{{ line }}<br/>{% endfor %}{% if conclusion.attribution %}<span class="sub">{{ conclusion.attribution }}</span>{% endif %}</td></tr>
+  <tr><th style="width:9%;">Layer</th><th style="width:9%;">From</th><th style="width:18%;">Language</th><th>How it was reached</th></tr>
+  {% for stage in a.chain %}
+  <tr><td>{{ stage.id }}</td><td>{{ stage.parent if stage.parent else "-" }}</td><td>{{ stage.language }}</td><td>{{ stage.how }}</td></tr>
+  {% endfor %}
 </table>
+{% if a.unresolved %}
+<table class="grid" style="margin-top:6px;">
+  <tr><th>Not resolved</th></tr>
+  {% for u in a.unresolved %}<tr><td>{{ u.text }}</td></tr>{% endfor %}
+</table>
+{% else %}
+<p>Nothing was left unresolved.</p>
+{% endif %}
+
+<h3>Observations</h3>
+<div class="subtitle">What the script was seen to do, with the values that show it. Each line needs its evidence.</div>
+{% if a.behaviours %}
+<table class="grid">
+  <tr><th style="width:36%;">Seen</th><th>Evidence</th></tr>
+  {% for b in a.behaviours %}
+  <tr>
+    <td>{{ b.statement }}<span class="sub">{{ b.techniques_described|join("; ") }}</span></td>
+    <td class="mono">{% for value in b.evidence_lines %}{% for part in value %}{{ part }}<br/>{% endfor %}{% endfor %}{% if b.evidence_more %}<span class="sub">and {{ b.evidence_more }} more</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No behaviour was seen that the detection rules cover.</p>
+{% endif %}
+
+<h3>Assessment</h3>
+<div class="subtitle">Score {{ a.score.value }} of {{ a.score.scale }}, band {{ a.score.band }}. The score is the sum of the factors below, capped at 100.</div>
+{% if a.score.factors %}
+<table class="grid">
+  <tr><th style="width:44%;">Factor</th><th style="width:8%;">Points</th><th>Evidence</th></tr>
+  {% for f in a.score.factors %}
+  <tr>
+    <td>{{ f.factor }}</td><td>+{{ f.points }}</td>
+    <td class="mono">{% for value in f.evidence_lines %}{% for part in value %}{{ part }}<br/>{% endfor %}{% endfor %}{% if f.evidence_more %}<span class="sub">and {{ f.evidence_more }} more</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing was seen that adds to the score.</p>
+{% endif %}
+
+<h3>Recommendations</h3>
+<div class="subtitle">What to do next, by kind of finding. The values themselves are listed under Finding details.</div>
+{% if a.next_steps %}
+<table class="grid">
+  <tr><th style="width:20%;">Finding</th><th>Next step</th></tr>
+  {% for step in a.next_steps %}<tr><td>{{ step.type_label }}</td><td>{{ step.text }}</td></tr>{% endfor %}
+</table>
+{% else %}
+<p>No finding calls for a next step.</p>
+{% endif %}
+
+<h3>Analyst conclusion</h3>
+<div class="subtitle">{{ a.counts.confirmed_threat }} confirmed as a threat, {{ a.counts.false_positive }} false positive,
+{{ a.counts.unknown }} undetermined, {{ a.counts.unreviewed }} unreviewed.</div>
+{% if a.conclusion %}
+<table class="grid">
+  <tr><td>{% for line in a.conclusion.lines %}{{ line }}<br/>{% endfor %}{% if a.conclusion.attribution %}<span class="sub">{{ a.conclusion.attribution }}</span>{% endif %}</td></tr>
+</table>
+{% else %}
+<p>No conclusion has been written for this analysis.</p>
 {% endif %}
 {% endmacro %}
 

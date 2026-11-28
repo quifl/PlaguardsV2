@@ -1,4 +1,4 @@
-{% from "report_parts.html" import appendix_cut, appendix_text_note, attack_matrix, conclusion_box, code_blocks, findings_table, glance_notes, method_box, rollup_tables -%}
+{% from "report_parts.html" import appendix_cut, appendix_text_note, assessment_section, attack_matrix, code_blocks, findings_table, glance_notes, method_box, rollup_tables -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -426,9 +426,9 @@
 </table>
 {% endif %}
 
-{{ conclusion_box(conclusion) }}
+{{ assessment_section(assessment) }}
 
-<h2>Indicators at a glance</h2>
+<h2 class="pb">Indicators at a glance</h2>
 {% if not analysis.findings %}
 <p>No indicators or suspicious signatures were detected.</p>
 {% else %}

@@ -620,6 +620,11 @@ body.tour-active { overflow: hidden; }
 .conclusion > summary .muted { font-weight: 400; font-size: 12px; margin-left: 8px; }
 .conclusion[open] > summary { margin-bottom: 8px; }
 .conclusion .conclusion-note { margin: 6px 0 8px; }
+/* The assessment panel shares the conclusion's frame; its lists are plain. */
+.assessment-list { margin: 6px 0 12px 18px; padding: 0; font-size: 13px; }
+.assessment-list li { margin-bottom: 6px; }
+.assessment-evidence { display: block; font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.assessment-points { width: 70px; text-align: right; }
 
 /* Resolved variables panel */
 .resolved-table { width: 100%; border-collapse: collapse; margin-top: 8px; table-layout: fixed; }

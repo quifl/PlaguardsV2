@@ -19,6 +19,7 @@ from xhtml2pdf import pisa
 
 from .. import __version__
 from . import (
+    PlagAssessment,
     PlagCharts,
     PlagConfig,
     PlagEncode,
@@ -340,6 +341,43 @@ def _attack_rows(findings: list[dict]) -> list[dict]:
     return rows
 
 
+# The evidence column of the assessment's tables, in 7.6pt Courier.
+ASSESSMENT_WRAP_COLUMNS = 52
+
+
+def _evidence_lines(values, text: _Text, limit: int = 6) -> tuple[list[list[str]], int]:
+    """Values as wrapped lines for a table cell, defanged or redacted like every other value, and how many more
+    there were than the cell prints."""
+    shown = [_wrap_value(text.inline(value), ASSESSMENT_WRAP_COLUMNS) for value in values[:limit]]
+    return shown, max(0, len(values) - limit)
+
+
+def _assessment_view(assessment: dict, conclusion: dict | None, text: _Text) -> dict:
+    """The assessment as the report prints it: every value that came from the script goes through `text`."""
+    behaviours = []
+    for b in assessment["behaviours"]:
+        lines, more = _evidence_lines(b["evidence"], text)
+        behaviours.append({**b, "evidence_lines": lines, "evidence_more": more,
+                           "techniques_described": [PlagMitre.describe(t) for t in b["techniques"]]})
+    factors = []
+    for f in assessment["score"]["factors"]:
+        lines, more = _evidence_lines(f["evidence"], text)
+        factors.append({**f, "evidence_lines": lines, "evidence_more": more})
+    return {
+        "label": assessment["label"],
+        "chain": [{**stage, "how": text.inline(stage["how"])} for stage in assessment["chain"]],
+        "chain_text": assessment["chain_text"],
+        "behaviours": behaviours,
+        "score": {**assessment["score"], "factors": factors},
+        "unresolved": [{**u, "text": text.inline(u["text"])} for u in assessment["unresolved"]],
+        "next_steps": [{**s, "type_label": TYPE_LABEL.get(s["type"], s["type"].replace("_", " ").title())}
+                       for s in assessment["next_steps"]],
+        "counts": assessment["conclusion"]["counts"],
+        "triage_words": {status: label for status, label in PlagTriage.STATUSES},
+        "conclusion": conclusion,
+    }
+
+
 def _resolved_row(name: str, value, text: _Text = _PLAIN) -> dict:
     """One row of the resolved-variables table.
 
@@ -607,6 +645,8 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     attack_rows = _attack_rows(findings)
     method = PlagMethod.facts(normalized, utc_offset)
     method["limits_hit"] = [text.inline(note) for note in method["limits_hit"]]
+    conclusion = _conclusion(analysis, utc_offset, text)
+    assessment = _assessment_view(PlagAssessment.assess(normalized), conclusion, text)
 
     original_rows, original_cut = _appendix(original_text, text)
     deobfuscated_source = analysis.get("deobfuscated_raw") or analysis.get("deobfuscated", "")
@@ -615,7 +655,8 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
 
     return {
         "layer_rows": rows,
-        "conclusion": _conclusion(analysis, utc_offset, text),
+        "conclusion": conclusion,
+        "assessment": assessment,
         "attack_rows": attack_rows,
         "method": method,
         "layer_notes": layer_notes(analysis.get("layers"), text) if rows else [],
@@ -672,6 +713,7 @@ def redaction_key(analysis: dict) -> dict[str, str]:
 # in the rendered PDF, so it must track the templates' heading text.
 _SECTIONS = [
     ("summary", "Analysis Summary", "Analysis Summary"),
+    ("assessment", "Assessment", "Assessment"),
     ("indicators", "Indicators at a glance", "Indicators at a glance"),
     ("attack", "MITRE ATT&CK techniques observed", "MITRE ATT&CK techniques"),
     ("details", "Finding details", "Finding details"),

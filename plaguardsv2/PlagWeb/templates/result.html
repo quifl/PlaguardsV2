@@ -76,6 +76,37 @@
   </div>
 </details>
 
+{# What the analysis adds up to, in the open about being an aid: the summary line says so before anything else. #}
+<details class="conclusion assessment">
+  <summary>Assessment: {{ assessment.score.value }} of {{ assessment.score.scale }}, {{ assessment.score.band }}
+    <span class="muted">(an aid, not a verdict)</span></summary>
+  <p class="muted">{{ assessment.label }}</p>
+  <p><strong>Stages:</strong> <span class="mono">{{ assessment.chain_text }}</span></p>
+  {% if assessment.behaviours %}
+  <ul class="assessment-list">
+    {% for b in assessment.behaviours %}
+    <li>{{ b.statement }}
+      <span class="muted">{{ b.techniques|join(", ") }}</span>
+      <span class="mono assessment-evidence">{% for value in b.evidence[:4] %}{{ value|visible }}{% if not loop.last %}, {% endif %}{% endfor %}{% if b.evidence|length > 4 %} and {{ b.evidence|length - 4 }} more{% endif %}</span></li>
+    {% endfor %}
+  </ul>
+  <table class="resolved-table">
+    <tr><th>What adds to the score</th><th class="assessment-points">Points</th></tr>
+    {% for f in assessment.score.factors %}<tr><td>{{ f.factor }}</td><td class="assessment-points">+{{ f.points }}</td></tr>{% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">No behaviour was seen that the detection rules cover.</p>
+  {% endif %}
+  {% if assessment.unresolved %}
+  <p><strong>Not resolved</strong></p>
+  <ul class="assessment-list">{% for u in assessment.unresolved %}<li>{{ u.text|visible }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if assessment.next_steps %}
+  <p><strong>Next steps</strong></p>
+  <ul class="assessment-list">{% for step in assessment.next_steps %}<li><span class="muted">{{ step.type|type_label }}</span> {{ step.text }}</li>{% endfor %}</ul>
+  {% endif %}
+</details>
+
 <div class="split">
   <section class="pane">
     <h3>Deobfuscated Script</h3>

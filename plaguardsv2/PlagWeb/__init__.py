@@ -19,6 +19,7 @@ from flask import (
 )
 
 from ..GuardModules import (
+    PlagAssessment,
     PlagBatch,
     PlagConfig,
     PlagEngine,
@@ -395,6 +396,7 @@ def create_app(db_path: str | None = None) -> Flask:
             layer_notes=PlagReport.layer_notes(data.get("layers")),
             evidence_label=PlagEvidence.label(data.get("evidence")),
             failure_reason=_failure_of(data),
+            assessment=PlagAssessment.assess(data),
             triage_choices=PlagTriage.CHOICES,
             type_options=_type_options(data["findings"], type_label),
             analyst_name=PlagConfig.get_analyst_name(conn),
