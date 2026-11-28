@@ -11,9 +11,19 @@ unavailable if it is not installed, rather than being a hard dependency.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 
-from . import PlagGeo, PlagGrep, PlagMethod, PlagMitre, PlagTriage, PlagVerdict
+from . import (
+    PlagAssessment,
+    PlagEvidence,
+    PlagGeo,
+    PlagGrep,
+    PlagMethod,
+    PlagMitre,
+    PlagTriage,
+    PlagVerdict,
+)
 
 COLUMNS = [
     ("n", "#"),
@@ -165,9 +175,102 @@ LAYER_COLUMNS = [
 ]
 
 
-def to_xlsx(rows: list[dict], title: str = "Findings", layers: list[dict] | None = None) -> bytes:
+INTEL_COLUMNS = [
+    ("type", "Type"), ("value", "Value"), ("provider", "Provider"), ("verdict", "Verdict"), ("detail", "Detail"),
+    ("checked_at", "Checked at"), ("raw", "Value (raw)"),
+]
+ATTACK_COLUMNS = [
+    ("tactic", "Tactic"), ("technique", "Technique"), ("name", "Name"), ("count", "Findings"), ("evidence", "Evidence"),
+]
+TRANSFORM_COLUMNS = [
+    ("layer", "Layer"), ("pass", "Pass"), ("kind", "Kind"), ("name", "Name"), ("detail", "Detail"),
+    ("confidence", "Confidence"), ("before", "Before"), ("after", "After"),
+]
+
+
+def _get(item, name, default=None):
+    return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
+
+
+def summary_pairs(analysis: dict, utc_offset: float = 0.0) -> list[tuple[str, object]]:
+    """The Summary sheet: what the analysis is, as label and value."""
+    evidence = analysis.get("evidence") or {}
+    findings = analysis.get("findings") or []
+    original = analysis.get("original") or ""
+    method = PlagMethod.facts(analysis, utc_offset)
+    assessment = PlagAssessment.assess(analysis)
+    counts = {level: sum(1 for f in findings if _get(f, "severity") == level) for level in ("high", "medium", "low", "info")}
+    score = assessment["score"]
+    return [
+        ("File", analysis.get("filename") or "pasted-script"),
+        ("Analysis ID", analysis.get("id")),
+        ("SHA-256", evidence.get("sha256") or hashlib.sha256(original.encode("utf-8", "replace")).hexdigest()),
+        ("SHA-1", evidence.get("sha1") or ""),
+        ("MD5", evidence.get("md5") or ""),
+        ("Size (bytes)", evidence.get("size_bytes")),
+        ("Encoding", evidence.get("encoding") or ""),
+        ("Hash is of", PlagEvidence.label(evidence or None)),
+        ("Pipeline", method["pipeline"]),
+        ("Tool version", method["tool_version"]),
+        ("Rule pack", method["rules_version"]),
+        ("Lookups", method["intel_mode"]),
+        ("Findings", len(findings)),
+        ("High", counts["high"]), ("Medium", counts["medium"]), ("Low", counts["low"]), ("Info", counts["info"]),
+        ("Score", f"{score['value']} of {score['scale']} ({score['band']})"),
+        ("Stages", assessment["chain_text"]),
+        ("Analyst conclusion", assessment["conclusion"]["note"]),
+        ("Canonical JSON SHA-256", method["canonical_sha256"]),
+        ("Note", assessment["label"]),
+    ]
+
+
+def intel_rows(analysis: dict, utc_offset: float = 0.0) -> list[dict]:
+    """The Intel sheet: one row for each indicator and provider that was asked, values defanged."""
+    from .PlagReport import TYPE_LABEL
+
+    rows = []
+    for finding in analysis.get("findings") or []:
+        kind, value = _get(finding, "type", ""), str(_get(finding, "value", ""))
+        for source, result in sorted((_get(finding, "intel") or {}).items()):
+            if source == "scope":
+                continue
+            rows.append({
+                "type": TYPE_LABEL.get(kind, kind), "value": PlagGrep.defang(value, kind), "provider": source,
+                "verdict": result.get("verdict", ""), "detail": PlagGrep.defang_text(result.get("detail") or ""),
+                "checked_at": PlagMethod.moment_text(result["checked_at"], utc_offset) if result.get("checked_at") else "",
+                "raw": value})
+    return rows
+
+
+def attack_rows(analysis: dict) -> list[dict]:
+    """The ATT&CK sheet: the matrix of the report, evidence defanged."""
+    shown = [{**f, "value": PlagGrep.defang(str(f["value"]), f.get("type"))} if isinstance(f, dict)
+             else {"mitre": f.mitre, "value": PlagGrep.defang(f.value, f.type), "triage_status": getattr(f, "triage_status", "")}
+             for f in analysis.get("findings") or []]
+    return [{"tactic": row["tactic"], "technique": row["technique"], "name": row["name"], "count": row["count"],
+             "evidence": "; ".join(row["evidence"])} for row in PlagMitre.matrix(shown)]
+
+
+def transform_rows(analysis: dict) -> list[dict]:
+    """The Transforms sheet: each step that changed the text, with a preview of before and after (defanged)."""
+    layers = analysis.get("layers") or {}
+    paths = {a["id"]: a.get("layer_path", str(a["id"])) for a in layers.get("artifacts") or []}
+    if layers.get("transforms"):
+        return [{"layer": paths.get(t["artifact_id"], t["artifact_id"]), "pass": t.get("pass_id", ""), "kind": t.get("kind", ""),
+                 "name": t.get("name", ""), "detail": PlagGrep.defang_text(str(t.get("detail") or "")),
+                 "confidence": t.get("confidence", ""), "before": PlagGrep.defang_text(str(t.get("before_preview") or "")),
+                 "after": PlagGrep.defang_text(str(t.get("after_preview") or ""))} for t in layers["transforms"]]
+    # An analysis made with the legacy pipeline has only the log of what each pass did.
+    return [{"layer": "1", "pass": "", "kind": "", "name": "", "detail": PlagGrep.defang_text(str(entry)),
+             "confidence": "", "before": "", "after": ""}
+            for entry in analysis.get("pass_log") or [] if str(entry).startswith(("Pass ", "[layer "))]
+
+
+def to_xlsx(rows: list[dict], title: str = "Findings", layers: list[dict] | None = None,
+            extra: dict | None = None) -> bytes:
     """The same table as a real spreadsheet - frozen header, filters, widths.
-    `layers` (PlagReport.layer_rows) adds a Layers sheet for a layered analysis."""
+    `layers` (PlagReport.layer_rows) adds a Layers sheet for a layered analysis. `extra` adds the sheets of an
+    analysis: {"summary": pairs, "intel": rows, "attack": rows, "transforms": rows}, the Summary first."""
     import openpyxl
     from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -177,12 +280,46 @@ def to_xlsx(rows: list[dict], title: str = "Findings", layers: list[dict] | None
         # XML 1.0 forbids most control characters; a sample's text can carry them.
         return ILLEGAL_CHARACTERS_RE.sub("\ufffd", value) if isinstance(value, str) else value
 
+    def put(sheet, row, column, value, wrap=False):
+        value = cell_text(value)
+        cell = sheet.cell(row=row, column=column, value=value)
+        # openpyxl types a leading "=" as a formula, which Excel then evaluates. Pinning to text keeps the
+        # value byte-for-byte.
+        if isinstance(value, str) and value.startswith(_FORMULA_LEAD):
+            cell.data_type = "s"
+        cell.alignment = Alignment(vertical="top", wrap_text=wrap)
+        return cell
+
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", start_color="0D1A2B")
+
+    def table_sheet(book, name, columns, data, widths=None, wrap=()):
+        sheet = book.create_sheet(name[:31])
+        for column, (_key, label) in enumerate(columns, 1):
+            cell = sheet.cell(row=1, column=column, value=label)
+            cell.font = header_font
+            cell.fill = header_fill
+        for r, record in enumerate(data, 2):
+            for c, (key, _label) in enumerate(columns, 1):
+                put(sheet, r, c, record.get(key, ""), wrap=key in wrap)
+        for column, (key, label) in enumerate(columns, 1):
+            sheet.column_dimensions[get_column_letter(column)].width = (widths or {}).get(key, max(12, len(label) + 2))
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(data) + 1)}"
+        return sheet
+
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = title[:31] or "Findings"
 
-    header_font = Font(bold=True, color="FFFFFF")
-    header_fill = PatternFill("solid", start_color="0D1A2B")
+    if extra and extra.get("summary"):
+        summary = book.create_sheet("Summary", 0)
+        for r, (label, value) in enumerate(extra["summary"], 1):
+            put(summary, r, 1, label).font = Font(bold=True)
+            put(summary, r, 2, value, wrap=True)
+        summary.column_dimensions["A"].width = 26
+        summary.column_dimensions["B"].width = 90
+
     for column, (_key, label) in enumerate(COLUMNS, 1):
         cell = sheet.cell(row=1, column=column, value=label)
         cell.font = header_font
@@ -197,39 +334,36 @@ def to_xlsx(rows: list[dict], title: str = "Findings", layers: list[dict] | None
     }
     for r, row in enumerate(rows, 2):
         for c, (key, _label) in enumerate(COLUMNS, 1):
-            value = cell_text(row.get(key, ""))
-            cell = sheet.cell(row=r, column=c, value=value)
-            # openpyxl types a leading "=" as a formula, which Excel then
-            # evaluates. Pinning to text keeps the value byte-for-byte.
-            if isinstance(value, str) and value.startswith(_FORMULA_LEAD):
-                cell.data_type = "s"
-            cell.alignment = Alignment(vertical="top", wrap_text=(key == "context"))
+            put(sheet, r, c, row.get(key, ""), wrap=(key == "context"))
         fill = severity_fill.get(str(row.get("severity", "")).lower())
         if fill:
             sheet.cell(row=r, column=2).fill = fill
 
     widths = {"value": 38, "defanged_value": 38, "mitre": 34, "description": 44,
-              "intel_detail": 44, "context": 52}
+              "intel_detail": 44, "context": 52, "triage_note": 40}
     for column, (key, label) in enumerate(COLUMNS, 1):
         sheet.column_dimensions[get_column_letter(column)].width = widths.get(key, max(12, len(label) + 2))
 
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}{max(1, len(rows) + 1)}"
 
+    if extra:
+        table_sheet(book, "Intel", INTEL_COLUMNS, extra.get("intel") or [], {"value": 40, "detail": 44, "raw": 40})
+        table_sheet(book, "ATT&CK", ATTACK_COLUMNS, extra.get("attack") or [], {"technique": 14, "name": 46, "evidence": 70})
+        table_sheet(book, "Transforms", TRANSFORM_COLUMNS, extra.get("transforms") or [],
+                    {"detail": 50, "before": 50, "after": 50})
+
     if layers:
-        extra = book.create_sheet("Layers")
+        extra_sheet = book.create_sheet("Layers")
         for column, (_key, label) in enumerate(LAYER_COLUMNS, 1):
-            cell = extra.cell(row=1, column=column, value=label)
+            cell = extra_sheet.cell(row=1, column=column, value=label)
             cell.font = header_font
             cell.fill = header_fill
         for r, layer in enumerate(layers, 2):
             for c, (key, _label) in enumerate(LAYER_COLUMNS, 1):
-                value = cell_text(layer.get(key, ""))
-                cell = extra.cell(row=r, column=c, value=value)
-                if isinstance(value, str) and value.startswith(_FORMULA_LEAD):
-                    cell.data_type = "s"
-        extra.column_dimensions["D"].width = 48
-        extra.freeze_panes = "A2"
+                put(extra_sheet, r, c, layer.get(key, ""))
+        extra_sheet.column_dimensions["D"].width = 48
+        extra_sheet.freeze_panes = "A2"
 
     out = io.BytesIO()
     book.save(out)

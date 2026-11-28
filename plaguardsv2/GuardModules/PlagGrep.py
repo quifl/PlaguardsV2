@@ -800,7 +800,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
 
         for m in _MUTEX_RE.finditer(text):
             add(Finding("mutex", m.group(0), _context(text, m.start(), m.end()),
-                         severity="low", mitre=["T1027"],
+                         severity="low",
                          description="A named mutex/kernel object, frequently used as an infection marker."),
                 m.start())
 

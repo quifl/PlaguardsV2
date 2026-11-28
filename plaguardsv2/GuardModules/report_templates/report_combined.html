@@ -1,4 +1,4 @@
-{% from "report_parts.html" import appendix_cut, appendix_text_note, assessment_section, attack_matrix, code_blocks, findings_table, glance_notes, method_box, rollup_tables -%}
+{% from "report_parts.html" import appendix_cut, appendix_text_note, assessment_section, attack_matrix, code_blocks, cross_file_table, findings_table, glance_notes, method_box, rollup_tables -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -363,11 +363,14 @@
 {% endif %}
 
 {% if part != "front" %}
+{% if cross_rows %}
+{{ cross_file_table(cross_rows, cross_more, sections|length) }}
+{% endif %}
 {% for s in sections %}
 {% if part == "all" %}<div style="-pdf-next-page: numbered;"></div>{% endif %}
 {#- The body is its own document, so breaking before the first section would
     open it with a blank page carrying nothing but a footer. -#}
-<h1 {% if not loop.first or part == "all" %}class="pb"{% endif %}>{{ loop.index }}. {{ s.source_line }}</h1>
+<h1 {% if not loop.first or part == "all" or cross_rows %}class="pb"{% endif %}>{{ loop.index }}. {{ s.source_line }}</h1>
 <div class="subtitle">Static deobfuscation &amp; indicator triage &middot; generated {{ s.generated_at }}</div>
 
 <table class="meta">

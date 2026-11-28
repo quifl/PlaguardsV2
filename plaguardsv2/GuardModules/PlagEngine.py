@@ -226,6 +226,20 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
     return Extracted(findings, variables, revealed, suppressed, sum(unchecked), unscanned)
 
 
+def _layer_texts(layered) -> list[tuple[str, str, str]]:
+    """(layer path, language, text) of each layer the run opened, as the passes left it. A binary layer has no
+    text to keep, and a legacy run has no layers."""
+    if layered is None:
+        return []
+    texts = []
+    for art in layered.artifacts:
+        if isinstance(art.content, bytes):
+            continue
+        final = art.final if isinstance(art.final, str) else ""
+        texts.append((layered.layer_path(art.id), art.language, art.final_raw or final or art.content))
+    return texts
+
+
 def _how(layered, art, finding) -> str:
     """The steps from the input to the layer that holds a finding, then how the value showed in that layer:
     `handoff (powershell -EncodedCommand) > decode (Base64) > resolved by folding`."""
@@ -503,6 +517,7 @@ def run_analysis(
         )
         # Where the addresses were when this ran: reports and exports print the stored record.
         PlagStore.save_geo(conn, analysis_id, geo)
+        PlagStore.save_layer_texts(conn, analysis_id, _layer_texts(layered))
         if deferred:
             PlagJobs.enqueue(conn, analysis_id)
         if prune:
@@ -552,7 +567,7 @@ def analyse_or_record(text: str, filename: str, conn: sqlite3.Connection | None,
     started_at, perf_start = time.time(), time.perf_counter()
     try:
         return run_analysis(text, filename=filename, conn=conn, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - recorded, then reported to the caller
+    except Exception as exc:  # recorded, then reported to the caller
         if conn is None:
             raise
         reason = failure_reason(exc)

@@ -24,6 +24,7 @@ from ..GuardModules import (
     PlagConfig,
     PlagEngine,
     PlagEvidence,
+    PlagExport,
     PlagFilter,
     PlagGeo,
     PlagGrep,
@@ -575,18 +576,52 @@ def create_app(db_path: str | None = None) -> Flask:
             if not PlagTable.xlsx_available():
                 flash("Excel export needs openpyxl. Install it, or use CSV.", "error")
                 return redirect(url_for("view_analysis", analysis_id=analysis_id))
+            offset = PlagConfig.get_utc_offset(conn)
+            extra = {"summary": PlagTable.summary_pairs(data, offset), "intel": PlagTable.intel_rows(data, offset),
+                     "attack": PlagTable.attack_rows(data), "transforms": PlagTable.transform_rows(data)}
             payload = PlagTable.to_xlsx(rows, title=f"Analysis {analysis_id}",
-                                        layers=PlagReport.layer_rows(data.get("layers"), data["findings"]))
+                                        layers=PlagReport.layer_rows(data.get("layers"), data["findings"]), extra=extra)
             mimetype = ("application/vnd.openxmlformats-officedocument"
                         ".spreadsheetml.sheet")
         return Response(payload, mimetype=mimetype, headers={
             "Content-Disposition": f'attachment; filename="{stem}.{fmt}"'
         })
 
+    @app.route("/analysis/<int:analysis_id>/export/<kind>")
+    def export_analysis(analysis_id, kind):
+        """The analysis for other tools: the canonical JSON, a STIX 2.1 bundle, a MISP event, a list of indicators,
+        or every layer as text. The same analysis gives the same bytes."""
+        if kind not in ("json", "stix", "misp", "iocs", "layers"):
+            return render_template("404.html"), 404
+        conn = get_db()
+        data = PlagStore.get_analysis(conn, analysis_id)
+        if data is None:
+            return render_template("404.html"), 404
+        if kind == "json":
+            body, mimetype, name = PlagExport.to_json(PlagExport.canonical(data)), "application/json", f"plaguardsv2-analysis-{analysis_id}.json"
+        elif kind == "stix":
+            body, mimetype, name = PlagExport.to_json(PlagExport.stix(data)), "application/stix+json", f"plaguardsv2-stix-{analysis_id}.json"
+        elif kind == "misp":
+            body, mimetype, name = PlagExport.to_json(PlagExport.misp(data)), "application/json", f"plaguardsv2-misp-{analysis_id}.json"
+        elif kind == "iocs":
+            defanged = request.args.get("defanged") == "1"
+            body, mimetype = PlagExport.indicator_list(data, defanged), "text/plain"
+            name = f"plaguardsv2-indicators-{analysis_id}{'-defanged' if defanged else ''}.txt"
+        else:
+            body = PlagExport.layers_zip(data, PlagStore.get_layer_texts(conn, analysis_id))
+            mimetype, name = "application/zip", f"plaguardsv2-layers-{analysis_id}.zip"
+        return Response(body, mimetype=mimetype, headers={
+            "Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
     @app.route("/history")
     def history():
         conn = get_db()
-        rows = PlagStore.list_history(conn, limit=PlagConfig.get_history_limit(conn))
+        # A search (?q=) narrows History to the analyses whose file name, indicators or hashes match it.
+        query = (request.args.get("q") or "").strip()[:PlagStore.SEARCH_CHARS]
+        hits = PlagStore.search_history(conn, query) if query else None
+        rows = PlagStore.list_history(
+            conn, limit=PlagStore.SEARCH_LIMIT if hits is not None else PlagConfig.get_history_limit(conn),
+            only_ids={h["id"] for h in hits} if hits is not None else None)
         # After a batch run, the analyses that were just created come back
         # pre-ticked so the export/delete buttons act on exactly that batch.
         selected = {
@@ -600,7 +635,8 @@ def create_app(db_path: str | None = None) -> Flask:
         }
         return render_template(
             "history.html", analyses=rows, selected=selected, open_batches=open_batches,
-            history_limit=PlagConfig.get_history_limit(conn),
+            history_limit=PlagConfig.get_history_limit(conn), query=query,
+            matched={h["id"]: h["matched"] for h in hits or []}, hit_count=len(hits) if hits is not None else None,
         )
 
     @app.route("/history/report/view")

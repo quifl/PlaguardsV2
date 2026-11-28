@@ -13,6 +13,7 @@ from .GuardModules import (
     PlagConfig,
     PlagEngine,
     PlagEvidence,
+    PlagExport,
     PlagReport,
     PlagSanitize,
     PlagStore,
@@ -42,6 +43,9 @@ def cli():
 @click.option("--redact-iocs", is_flag=True,
               help="Replace every indicator value in the PDF with a token (a redacted copy). The key that maps the "
                    "tokens back is written next to the PDF.")
+@click.option("--export-dir", "export_dir", type=click.Path(file_okay=False), default=None,
+              help="Write the exports of the analysis into this folder: the canonical JSON, STIX 2.1, a MISP event, "
+                   "the indicator lists (raw and defanged) and the layers as text.")
 @click.option("--exact-text", is_flag=True,
               help="Print the exact text of the input in the PDF's appendices, indicators as written and live.")
 @click.option("--db-path", type=click.Path(dir_okay=False), default=None, help="SQLite DB path (default: data/plaguardsv2.db).")
@@ -59,7 +63,7 @@ def cli():
               help="Send each provider at most this many values (default: no limit).")
 @click.option("--emulation", is_flag=True, help="Opt-in emulation of extracted functions (not available yet).")
 @click.option("--explain", is_flag=True, help="Print the layer tree and the provenance JSON.")
-def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, exact_text, db_path,
+def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, export_dir, exact_text, db_path,
             pipeline, legacy_pipeline, max_depth, time_budget, intel_budget, intel_max, emulation, explain):
     """Analyze PATH, or stdin when PATH is omitted or '-'. Provider keys come
     from the dashboard's Settings page, or from .env."""
@@ -130,6 +134,9 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
         with open(json_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2, default=str)
         click.echo(f"\nJSON written to {json_path}")
+
+    if export_dir:
+        _write_exports(export_dir, stored or result, conn)
 
     if pdf_path:
         analyst_name = PlagConfig.get_analyst_name(conn)
@@ -211,6 +218,26 @@ def _print_summary(result: dict) -> None:
             f"{f.type:<11} {PlagSanitize.visible(f.value)[:60]:<60} mitre={mitre}{notes} {intel_str}"
         )
     _print_assessment(PlagAssessment.assess(result))
+
+
+def _write_exports(directory: str, analysis: dict, conn) -> None:
+    """The exports the dashboard offers, written to a folder. The layers come from the database when the analysis is
+    stored there; without one the archive holds the single text the analysis has."""
+    os.makedirs(directory, exist_ok=True)
+    texts = PlagStore.get_layer_texts(conn, analysis["id"]) if conn is not None and analysis.get("id") else {}
+    files = {
+        "analysis.json": PlagExport.to_json(PlagExport.canonical(analysis)),
+        "stix.json": PlagExport.to_json(PlagExport.stix(analysis)),
+        "misp.json": PlagExport.to_json(PlagExport.misp(analysis)),
+        "indicators.txt": PlagExport.indicator_list(analysis),
+        "indicators-defanged.txt": PlagExport.indicator_list(analysis, defanged=True),
+    }
+    for name, body in files.items():
+        with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(body)
+    with open(os.path.join(directory, "layers.zip"), "wb") as fh:
+        fh.write(PlagExport.layers_zip(analysis, texts))
+    click.echo(f"Exports written to {directory}: {', '.join([*files, 'layers.zip'])}")
 
 
 def _print_assessment(assessment: dict) -> None:

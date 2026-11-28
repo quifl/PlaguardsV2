@@ -239,6 +239,12 @@ def _conclusion(analysis: dict, utc_offset: float, text: _Text = _PLAIN) -> dict
     return {"lines": lines, "attribution": ", ".join(part for part in (by, when) if part)}
 
 
+def _display_value(kind: str, value: str, redactor=None) -> str:
+    """A value as the report prints it: its token in a redacted copy, otherwise defanged, and made visible."""
+    token = redactor.token_for(kind, value) if redactor is not None else value
+    return token if token != value else PlagSanitize.visible(PlagGrep.defang(value, kind))
+
+
 def _as_dict(f, index: int, text: _Text | None = None) -> dict:
     text = text or _PLAIN
     if isinstance(f, dict):
@@ -263,8 +269,7 @@ def _as_dict(f, index: int, text: _Text | None = None) -> dict:
     kind, value = d.get("type", ""), str(d.get("value", ""))
     # Reports get shared around, so network-reachable indicators are defanged to make them non-clickable and
     # safe to paste into a ticket. A redacted copy prints the value's token instead.
-    token = text.redactor.token_for(kind, value) if text.redactor is not None else value
-    d["display_value"] = token if token != value else PlagSanitize.visible(PlagGrep.defang(value, kind))
+    d["display_value"] = _display_value(kind, value, text.redactor)
     d["display_value_parts"] = _wrap_value(d["display_value"])
     d["display_value_short"] = (d["display_value"] if len(d["display_value"]) <= ROLLUP_VALUE_CHARS
                                 else d["display_value"][:ROLLUP_VALUE_CHARS - 1] + "\u2026")
@@ -573,12 +578,16 @@ def _rollups(rolled: dict[str, list[dict]], whole_types: set[str]) -> tuple[list
 
 
 def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: float | None = None,
-                          redact_iocs: bool = False, conn=None, exact_text: bool = False) -> dict:
+                          redact_iocs: bool = False, conn=None, exact_text: bool = False, redactor=None) -> dict:
+    """Everything a report template prints. A combined report passes one `redactor` for all its analyses, so a value
+    has the same token in each of them."""
     if utc_offset is None:
         utc_offset = PlagConfig.DEFAULT_UTC_OFFSET
 
     raw_findings = analysis.get("findings", [])
-    text = _Text(PlagRedact.Redactor(raw_findings) if redact_iocs else None, exact_text)
+    if redact_iocs and redactor is None:
+        redactor = PlagRedact.Redactor(raw_findings)
+    text = _Text(redactor if redact_iocs else None, exact_text)
     findings = [_as_dict(f, i + 1, text) for i, f in enumerate(raw_findings)]
     # A verdict is true as of the moment the provider gave it; the report says when that was.
     for f in findings:
@@ -703,6 +712,37 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     }
 
 
+# Rows of the table of what the files of a batch share: the table costs a few milliseconds a row to print.
+CROSS_FILE_ROWS = 300
+# A rule's name and the hash of the file itself are about one file by nature.
+_PER_FILE_TYPES = frozenset({"signature", "sample_hash"})
+
+
+def cross_file_rows(analyses: list[dict]) -> list[dict]:
+    """What several files of a batch have in common: [{type, value, severity, seen_in, of, files}] for each value that
+    is in more than one of them, the most shared first. Values compare without regard to case, and a finding the
+    analyst marked as a false positive is not counted."""
+    seen: dict[tuple, dict] = {}
+    rank = {severity: i for i, severity in enumerate(SEVERITY_ORDER)}
+    for analysis in analyses:
+        name = str(analysis.get("filename") or f"analysis {analysis.get('id')}")
+        for finding in analysis.get("findings") or []:
+            get = finding.get if isinstance(finding, dict) else lambda key, default=None, finding=finding: getattr(finding, key, default)
+            kind, value = get("type", ""), str(get("value", ""))
+            if kind in _PER_FILE_TYPES or get("triage_status") == "false_positive":
+                continue
+            entry = seen.setdefault((kind, value.lower()), {"type": kind, "value": value, "files": [],
+                                                           "severity": get("severity", "info")})
+            if name not in entry["files"]:
+                entry["files"].append(name)
+            if rank.get(get("severity"), 9) < rank.get(entry["severity"], 9):
+                entry["severity"] = get("severity")
+    rows = [{**entry, "seen_in": len(entry["files"]), "of": len(analyses)} for entry in seen.values()
+            if len(entry["files"]) > 1]
+    rows.sort(key=lambda r: (-r["seen_in"], r["type"], r["value"].lower()))
+    return rows
+
+
 def redaction_key(analysis: dict) -> dict[str, str]:
     """Token -> the value it stands for, for the redacted copy of this analysis. It is the analyst's to keep and is
     never part of a report."""
@@ -743,7 +783,7 @@ def _toc(has_grouped_findings: bool, has_layers: bool = False, has_attack: bool 
     ]
 
 
-def _combined_toc(sections: list[dict]) -> list[dict]:
+def _combined_toc(sections: list[dict], has_cross: bool = False) -> list[dict]:
     """Contents for a combined report: each analysis, then its own sections.
 
     Headings repeat across analyses, which is fine - _locate_sections only ever
@@ -751,6 +791,10 @@ def _combined_toc(sections: list[dict]) -> list[dict]:
     analysis.
     """
     entries: list[dict] = []
+    if has_cross:
+        # What the files share comes first, before any of them: it is the overview of the batch.
+        entries.append({"anchor": "sec-cross", "heading": "Indicators across files",
+                        "title": "Indicators across files", "number": "", "level": 1})
     for i, section in enumerate(sections, 1):
         entries.append({
             "anchor": f"sec-{i}",
@@ -798,9 +842,15 @@ def render_combined_pdf(analyses: list[dict], analyst_name: str = "",
     left_out = max(0, len(analyses) - COMBINED_MAX_ANALYSES)
     analyses = analyses[:COMBINED_MAX_ANALYSES]
 
+    redactor = PlagRedact.Redactor([f for a in analyses for f in a.get("findings") or []]) if redact_iocs else None
     sections = [
-        build_report_context(a, analyst_name, utc_offset, redact_iocs, conn, exact_text) for a in analyses
+        build_report_context(a, analyst_name, utc_offset, redact_iocs, conn, exact_text, redactor) for a in analyses
     ]
+    text = _Text(redactor, exact_text)
+    shared = cross_file_rows(analyses)
+    cross_rows = [{**row, "type_label": TYPE_LABEL.get(row["type"], row["type"].replace("_", " ").title()),
+                   "value_parts": _wrap_value(_display_value(row["type"], row["value"], redactor), 40),
+                   "files_text": text.inline(", ".join(row["files"]))} for row in shared[:CROSS_FILE_ROWS]]
     totals = {"high": 0, "medium": 0, "low": 0, "info": 0}
     for section in sections:
         for key in totals:
@@ -809,7 +859,9 @@ def render_combined_pdf(analyses: list[dict], analyst_name: str = "",
     first = sections[0]
     context = {
         "sections": sections,
-        "toc": _combined_toc(sections),
+        "toc": _combined_toc(sections, bool(cross_rows)),
+        "cross_rows": cross_rows,
+        "cross_more": max(0, len(shared) - len(cross_rows)),
         "counts": totals,
         "total_findings": sum(s["total_findings"] for s in sections),
         "generated_at": first["generated_at"],

@@ -4,8 +4,22 @@
 <div class="section-title"><h2>History</h2></div>
 <p class="lede">Showing up to the {{ history_limit }} most recent analyses (set in Settings &rarr; General). Older ones are pruned automatically. A batch upload counts as one entry here, however many files it contained.</p>
 
+<form class="history-search" method="get" action="{{ url_for('history') }}" role="search">
+  <input type="search" name="q" value="{{ query }}" maxlength="200" placeholder="File name, indicator or hash"
+         aria-label="Search History by file name, indicator or hash" />
+  <button type="submit" class="btn btn-outline"><i class="bi bi-search"></i> Search</button>
+  {% if query %}<a class="btn btn-outline" href="{{ url_for('history') }}">Clear</a>{% endif %}
+</form>
+{% if query %}
+<p class="muted">{{ hit_count|plural("analysis", "analyses") }} found for <span class="mono">{{ query }}</span>. An indicator pasted from a report matches, defanged or not; a hash matches whole or by its first characters.</p>
+{% endif %}
+
 {% if not analyses %}
+  {% if query %}
+  <p class="muted">Nothing in History matches that.</p>
+  {% else %}
   <p class="muted">No analyses yet. <a href="{{ url_for('index') }}">Run your first one</a>.</p>
+  {% endif %}
 {% else %}
 <form id="bulkForm" method="post" data-busy-note="Rendering PDFs. Several analyses can take a moment.">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
@@ -80,7 +94,7 @@
           <span class="check-box"></span>
         </label>
       </td>
-      <td class="child-file"><span class="child-name" title="{{ f.filename }}">{{ f.filename }}</span></td>
+      <td class="child-file"><span class="child-name" title="{{ f.filename }}">{{ f.filename }}</span>{% if matched.get(f.id) %}<span class="match-note muted">matched: {{ matched[f.id]|join(", ") }}</span>{% endif %}</td>
       <td>{{ f.completed_at|timestamp_to_str("%d %b %Y, %H:%M:%S") }}</td>
       <td>{{ f.duration_ms|duration_to_str }}</td>
       <td><span class="badge status-{{ f.status }}">{{ f.status|capitalize }}</span></td>
@@ -94,7 +108,7 @@
     <tr>
       <td class="checkbox-cell"><label class="check"><input type="checkbox" name="analysis_id" value="{{ a.id }}" class="row-check" {{ 'checked' if a.id in selected }} /><span class="check-box"></span></label></td>
       <td>#{{ a.id }}</td>
-      <td>{{ a.filename }}</td>
+      <td>{{ a.filename }}{% if matched.get(a.id) %}<span class="match-note muted">matched: {{ matched[a.id]|join(", ") }}</span>{% endif %}</td>
       <td>{{ a.completed_at|timestamp_to_str("%d %b %Y, %H:%M:%S") }}</td>
       <td>{{ a.duration_ms|duration_to_str }}</td>
       <td><span class="badge status-{{ a.status }}">{{ a.status|capitalize }}</span></td>

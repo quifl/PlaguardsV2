@@ -105,6 +105,17 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at REAL
 );
 
+-- The text of each layer of a layered analysis, as the engine ended with it, so a stage can be read, exported
+-- and compared later. Bounded: see LAYER_TEXT_CAP.
+CREATE TABLE IF NOT EXISTS layer_texts (
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+    layer_path TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    truncated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (analysis_id, layer_path)
+);
+
 -- A finished render of a report (PDF), keyed by everything that goes into it. It goes with its analysis.
 CREATE TABLE IF NOT EXISTS report_cache (
     key TEXT PRIMARY KEY,
@@ -120,6 +131,10 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 """
+
+# The most characters kept of one layer, and of all the layers of one analysis. A layer that is cut says so.
+LAYER_TEXT_CAP = 2_000_000
+LAYER_TEXT_TOTAL_CAP = 20_000_000
 
 # How many finished renders are kept, oldest dropped first. A report is a few hundred kilobytes to a few
 # megabytes; the cache is a convenience, not an archive.
@@ -452,7 +467,7 @@ def finish_batch(conn: sqlite3.Connection, batch_id: int, completed_at: float,
     conn.commit()
 
 
-def list_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
+def list_history(conn: sqlite3.Connection, limit: int = 50, only_ids: set[int] | None = None) -> list[dict]:
     """Top-level History rows: every standalone analysis (batch_id IS NULL)
     plus every batch as one entry carrying its member analyses, newest first.
 
@@ -460,6 +475,9 @@ def list_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     standalone analysis - a 50-file batch does not cost 50 slots, because
     what an analyst reads History by is "how many rows do I see", and that is
     exactly what a batch upload is meant to collapse into one of.
+
+    `only_ids` narrows History to those analyses (a search): a batch is listed when any of its files is one of them,
+    with only those files.
     """
     singles = conn.execute(
         "SELECT a.id, a.created_at, a.filename, a.status, a.started_at, "
@@ -469,7 +487,7 @@ def list_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
         "FROM analyses a LEFT JOIN findings f ON f.analysis_id = a.id "
         "WHERE a.batch_id IS NULL GROUP BY a.id"
     ).fetchall()
-    rows: list[dict] = [dict(r, kind="single") for r in singles]
+    rows: list[dict] = [dict(r, kind="single") for r in singles if only_ids is None or r["id"] in only_ids]
 
     for brow in conn.execute("SELECT * FROM batches").fetchall():
         b = dict(brow)
@@ -482,7 +500,9 @@ def list_history(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
             "WHERE a.batch_id = ? GROUP BY a.id ORDER BY a.id",
             (b["id"],),
         ).fetchall()
-        b["files"] = [dict(f) for f in files]
+        b["files"] = [dict(f) for f in files if only_ids is None or f["id"] in only_ids]
+        if only_ids is not None and not b["files"]:
+            continue
         b["kind"] = "batch"
         b["finding_count"] = sum(f["finding_count"] or 0 for f in b["files"])
         b["high_count"] = sum(f["high_count"] or 0 for f in b["files"])
@@ -598,6 +618,71 @@ def set_analysis_note(conn: sqlite3.Connection, analysis_id: int, note: str, by:
         (note, by if note else "", (at if at is not None else time.time()) if note else None, analysis_id))
     conn.commit()
     return cursor.rowcount > 0
+
+
+def save_layer_texts(conn: sqlite3.Connection, analysis_id: int, layers: list[tuple[str, str, str]]) -> None:
+    """Keep the text of each layer, (layer_path, language, text). A layer is cut at LAYER_TEXT_CAP characters, and the
+    layers of one analysis together at LAYER_TEXT_TOTAL_CAP; whatever is cut is marked."""
+    budget = LAYER_TEXT_TOTAL_CAP
+    rows = []
+    for path, language, text in layers:
+        kept = text[:min(LAYER_TEXT_CAP, max(budget, 0))]
+        budget -= len(kept)
+        rows.append((analysis_id, path, language, kept, int(len(kept) < len(text))))
+    conn.execute("DELETE FROM layer_texts WHERE analysis_id = ?", (analysis_id,))
+    conn.executemany("INSERT INTO layer_texts (analysis_id, layer_path, language, text, truncated) VALUES (?, ?, ?, ?, ?)", rows)
+    conn.commit()
+
+
+def get_layer_texts(conn: sqlite3.Connection, analysis_id: int) -> dict[str, dict]:
+    """{layer_path: {"language", "text", "truncated"}} in layer order; empty for an analysis from before they were kept."""
+    rows = conn.execute("SELECT layer_path, language, text, truncated FROM layer_texts WHERE analysis_id = ?",
+                        (analysis_id,)).fetchall()
+    ordered = sorted(rows, key=lambda r: [int(part) if part.isdigit() else 0 for part in r["layer_path"].split("/")])
+    return {r["layer_path"]: {"language": r["language"], "text": r["text"], "truncated": bool(r["truncated"])}
+            for r in ordered}
+
+
+def _like_pattern(needle: str) -> str:
+    """`needle` as a LIKE pattern that matches it literally: % and _ are text here, not wildcards."""
+    return "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+SEARCH_CHARS = 200
+SEARCH_LIMIT = 500
+
+
+def search_history(conn: sqlite3.Connection, query: str, limit: int = SEARCH_LIMIT) -> list[dict]:
+    """The analyses that match a search by file name, indicator or hash, newest first, each with why it matched:
+    [{"id", "matched": ["file name" | "indicator" | "hash", ...]}].
+
+    A value pasted from a report matches: it is refanged first (hxxp, [.]). A hash matches whole or by its first
+    characters. Nothing in the query is a wildcard."""
+    from . import PlagGrep
+
+    needle = "".join(ch for ch in str(query or "") if ch >= " " and ch != "\x7f").strip()[:SEARCH_CHARS]
+    needle = PlagGrep.refang(needle).strip()
+    if not needle:
+        return []
+    like = _like_pattern(needle)
+    reasons: dict[int, list[str]] = {}
+
+    def note(reason: str, rows) -> None:
+        for row in rows:
+            reasons.setdefault(row[0], [])
+            if reason not in reasons[row[0]]:
+                reasons[row[0]].append(reason)
+
+    note("file name", conn.execute("SELECT id FROM analyses WHERE filename LIKE ? ESCAPE '\\' LIMIT ?", (like, limit)))
+    note("indicator", conn.execute(
+        "SELECT DISTINCT analysis_id FROM findings WHERE value LIKE ? ESCAPE '\\' AND type NOT IN ('signature', 'sample_hash') LIMIT ?",
+        (like, limit)))
+    digits = needle.lower()
+    if 6 <= len(digits) <= 64 and all(ch in "0123456789abcdef" for ch in digits):
+        note("hash", conn.execute(
+            "SELECT id FROM analyses WHERE sha256 LIKE ? OR sha1 LIKE ? OR md5 LIKE ? LIMIT ?",
+            (digits + "%", digits + "%", digits + "%", limit)))
+    return [{"id": analysis_id, "matched": why} for analysis_id, why in sorted(reasons.items(), reverse=True)[:limit]]
 
 
 def get_cached_report(conn: sqlite3.Connection, key: str) -> bytes | None:

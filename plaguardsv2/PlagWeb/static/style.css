@@ -224,6 +224,14 @@ textarea {
 }
 .menu-item { padding: 7px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
 .menu-item:hover { background: var(--panel-alt); }
+/* The search of History. */
+.history-search { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0 10px; }
+.history-search input[type=search] {
+  flex: 1 1 280px; max-width: 520px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 13px;
+}
+.history-search input[type=search]:focus { outline: none; border-color: var(--accent); }
+.match-note { display: block; font-size: 11.5px; }
 /* On a narrow screen the button sits at the left edge, so the list opens rightwards from it. */
 @media (max-width: 800px) { .menu-list { left: 0; right: auto; } }
 .form-stack { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }

@@ -57,6 +57,23 @@ Finding details, and the rest are rows of the roll-up tables after them. All of 
 {% endif %}
 {% endmacro %}
 
+{% macro cross_file_table(rows, more, files) %}
+<h1>Indicators across files</h1>
+<div class="subtitle">Values that appear in more than one of the {{ files }} files of this report, the most shared first.</div>
+<table class="grid">
+  <tr><th style="width:14%;">Type</th><th style="width:34%;">Value</th><th style="width:10%;">Seen in</th><th>Files</th></tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.type_label }}</td>
+    <td class="mono">{% for part in row.value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</td>
+    <td>{{ row.seen_in }} of {{ row.of }}</td>
+    <td>{{ row.files_text }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% if more %}<p class="subtitle">{{ "{:,}".format(more) }} more shared values are in the exports of the single analyses.</p>{% endif %}
+{% endmacro %}
+
 {% macro code_blocks(blocks) %}
 {% for block in blocks %}<div class="code{% if loop.first %} code-first{% endif %}{% if loop.last %} code-last{% endif %}">{% for line in block %}{{ line.text }}<br/>{% endfor %}</div>{% endfor %}
 {% endmacro %}
@@ -64,7 +81,7 @@ Finding details, and the rest are rows of the roll-up tables after them. All of 
 {% macro appendix_cut(cut) %}
 {% if cut %}
 <div class="note">This appendix is cut: showing the first {{ "{:,}".format(cut.shown) }} of {{ "{:,}".format(cut.total) }} rows.
-The full text is in the export (the canonical JSON or the layers archive).</div>
+The full text is in the exports: the canonical JSON, and the layers archive with one file for each layer.</div>
 {% endif %}
 {% endmacro %}
 
@@ -75,7 +92,7 @@ The full text is in the export (the canonical JSON or the layers archive).</div>
 <div class="note">Exact text of the input: indicator values in the appendices are as written and can be live, so do
 not open them on a machine you do not trust. Everything else in this report is defanged.</div>
 {% else %}
-<div class="subtitle">Indicator values in the appendices are defanged. The exact text is in the export.</div>
+<div class="subtitle">Indicator values in the appendices are defanged. The exact text is in the exports (the canonical JSON, the layers archive).</div>
 {% endif %}
 {% endmacro %}
 

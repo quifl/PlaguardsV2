@@ -52,6 +52,15 @@
            href="{{ url_for('download_table', analysis_id=analysis.id, fmt='xlsx') }}">Findings as Excel</a>
         <a class="menu-item" data-busy-link="Building the CSV…"
            href="{{ url_for('download_table', analysis_id=analysis.id, fmt='csv') }}">Findings as CSV</a>
+        <a class="menu-item" data-no-busy title="Everything the analysis holds, exact: findings, layers, assessment, method and the text"
+           href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='json') }}">Canonical JSON</a>
+        <a class="menu-item" data-no-busy title="One indicator a line: type, a tab, value"
+           href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='iocs') }}">Indicator list</a>
+        <a class="menu-item" data-no-busy href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='iocs', defanged=1) }}">Indicator list, defanged</a>
+        <a class="menu-item" data-no-busy href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='stix') }}">STIX 2.1 bundle</a>
+        <a class="menu-item" data-no-busy href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='misp') }}">MISP event</a>
+        <a class="menu-item" data-no-busy title="The text of each layer, one file for each, in a zip"
+           href="{{ url_for('export_analysis', analysis_id=analysis.id, kind='layers') }}">Layers as text</a>
         <a class="menu-item" data-no-busy title="Which value each token of a redacted report stands for. Keep it apart from the report."
            href="{{ url_for('redaction_key', analysis_id=analysis.id) }}">Redaction key</a>
       </div>
