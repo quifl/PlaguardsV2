@@ -107,6 +107,9 @@ ROLLUP_ROWS = 300
 ROLLUP_TABLES = 6
 # A roll-up row is one line: a value longer than this is cut, and the whole value is in the export.
 ROLLUP_VALUE_CHARS = 60
+# The resolved-variables table, in the report and on the page, prints this many rows. A script can resolve a thousand
+# values; each row costs a few milliseconds of layout in a PDF and a few hundred bytes in a page.
+RESOLVED_ROWS = 200
 # Change it when a template or the layout of a report changes: a render made before is not served after.
 RENDER_VERSION = "r4-1"
 # A combined report is laid out at about a second and a half for each analysis in it. More than this and the request
@@ -445,7 +448,8 @@ def _numbered_rows(value: str, transform=None, limit: int | None = None) -> tupl
     """
     rows: list[dict] = []
     cut = False
-    for i, line in enumerate((value or "").split("\n")):
+    # A line ends at "\r\n" or "\n" alike, as visible() reads it: a lone carriage return per line is not a character.
+    for i, line in enumerate((value or "").replace("\r\n", "\n").split("\n")):
         if limit is not None and len(rows) >= limit:
             cut = True
             break
@@ -491,7 +495,7 @@ def _blocks(rows: list[dict]) -> list[list[dict]]:
 
 def _row_count(value: str) -> int:
     """How many rows a text would take, counted without laying it out."""
-    return sum(max(1, -(-len(line) // CODE_WRAP_COLUMNS)) for line in (value or "").split("\n"))
+    return sum(max(1, -(-len(line) // CODE_WRAP_COLUMNS)) for line in (value or "").replace("\r\n", "\n").split("\n"))
 
 
 def _appendix(value: str, text: _Text) -> tuple[list[dict], dict | None]:
@@ -649,7 +653,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     # Resolved values usually contain the payload's real IOCs, so they get
     # the same defanging treatment as the findings table.
     resolved_vars = analysis.get("resolved_vars") or {}
-    resolved_display = [_resolved_row(name, value, text) for name, value in resolved_vars.items()]
+    resolved_display = [_resolved_row(name, value, text) for name, value in list(resolved_vars.items())[:RESOLVED_ROWS]]
     rows = layer_rows(analysis.get("layers"), findings, text)
     attack_rows = _attack_rows(findings)
     method = PlagMethod.facts(normalized, utc_offset)
@@ -700,6 +704,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         "toc": _toc(bool(grouped) or bool(rollups), bool(rows), bool(attack_rows)),
         "resolved_vars": resolved_vars,
         "resolved_display": resolved_display,
+        "resolved_total": len(resolved_vars),
         "pass_log_display": [
             {"entry": text.inline(entry), "why": text.plain(PlagExplain.explain(entry))}
             for entry in _transform_entries(analysis.get("pass_log", []))

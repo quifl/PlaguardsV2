@@ -298,6 +298,55 @@ document.addEventListener("DOMContentLoaded", () => {
     if (byEl) byEl.textContent = [by, when].filter(Boolean).join(", ");
   };
 
+  // A long text is not in the page. Its button fetches it and puts it in as text, never as markup.
+  const loadPane = async (url, target) => {
+    if (target.dataset.loaded === "1") return;
+    target.textContent = "Loading...";
+    try {
+      const resp = await fetch(url, { headers: { Accept: "text/plain" } });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      target.textContent = await resp.text();
+      target.dataset.loaded = "1";
+    } catch (err) {
+      target.textContent = "Could not load this text: " + err.message;
+    }
+  };
+  document.querySelectorAll("[data-pane-target]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      await loadPane(button.dataset.paneUrl, document.getElementById(button.dataset.paneTarget));
+      const note = button.closest(".pane-note");
+      if (note) note.remove();
+    });
+  });
+
+  // The tabs of the layers: one panel shows at a time, and a layer's text is fetched the first time it is opened.
+  const tabs = Array.from(document.querySelectorAll('.layer-tabs [role="tab"]'));
+  const openTab = (tab) => {
+    tabs.forEach((other) => {
+      const on = other === tab;
+      other.classList.toggle("active", on);
+      other.setAttribute("aria-selected", on ? "true" : "false");
+      other.tabIndex = on ? 0 : -1;
+      document.getElementById(other.dataset.panel).hidden = !on;
+    });
+    if (tab.dataset.paneUrl) {
+      loadPane(tab.dataset.paneUrl, document.getElementById(tab.dataset.panel).querySelector("pre"));
+    }
+  };
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => openTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+        : step ? (index + step + tabs.length) % tabs.length : null;
+      if (next === null) return;
+      event.preventDefault();
+      tabs[next].focus();
+      openTab(tabs[next]);
+    });
+  });
+
   // Apply one verdict to every finding, or to every finding of the chosen type, in a single request, then show
   // it in the cards it reached without a page reload.
   const bulkType = document.getElementById("bulkType");

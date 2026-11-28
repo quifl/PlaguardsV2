@@ -634,6 +634,29 @@ body.tour-active { overflow: hidden; }
 .assessment-evidence { display: block; font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .assessment-points { width: 70px; text-align: right; }
 
+/* A text the page prints only the start of, and the tabs of the layers. */
+.pane-note { font-size: 12.5px; margin: 6px 0 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pane-tools { margin: 4px 0 8px; }
+.layer-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0 0; border-bottom: 1px solid var(--border); }
+.layer-tab {
+  background: transparent; color: var(--muted); border: 1px solid transparent; border-bottom: none;
+  border-radius: 6px 6px 0 0; padding: 6px 12px; font-size: 12.5px; cursor: pointer;
+}
+.layer-tab:hover { color: var(--text); }
+.layer-tab.active { color: var(--text); background: var(--panel); border-color: var(--border); }
+.layer-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Original and deobfuscated side by side. */
+.diff-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }
+.diff-table th { text-align: left; padding: 6px 8px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); }
+.diff-table td { padding: 2px 8px; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; border-bottom: 1px solid var(--border); }
+.diff-table col.diff-n { width: 46px; }
+.diff-table td.diff-n { text-align: right; color: var(--muted); user-select: none; }
+.diff-changed .diff-text { background: rgba(227, 168, 60, 0.14); }
+.diff-removed .diff-left { background: rgba(229, 86, 107, 0.16); }
+.diff-added .diff-right { background: rgba(63, 192, 122, 0.14); }
+.diff-skip td { text-align: center; color: var(--muted); font-style: italic; }
+
 /* Resolved variables panel */
 .resolved-table { width: 100%; border-collapse: collapse; margin-top: 8px; table-layout: fixed; }
 .resolved-table th, .resolved-table td {

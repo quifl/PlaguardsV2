@@ -116,6 +116,14 @@ CREATE TABLE IF NOT EXISTS layer_texts (
     PRIMARY KEY (analysis_id, layer_path)
 );
 
+-- The encoded runs found in the deobfuscated text of an analysis, with the recipe that opens each. They depend
+-- on that text only, so they are found once and kept under the digest of the text they were found in.
+CREATE TABLE IF NOT EXISTS survey (
+    analysis_id INTEGER PRIMARY KEY REFERENCES analyses(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL,
+    runs TEXT NOT NULL
+);
+
 -- A finished render of a report (PDF), keyed by everything that goes into it. It goes with its analysis.
 CREATE TABLE IF NOT EXISTS report_cache (
     key TEXT PRIMARY KEY,
@@ -683,6 +691,19 @@ def search_history(conn: sqlite3.Connection, query: str, limit: int = SEARCH_LIM
             "SELECT id FROM analyses WHERE sha256 LIKE ? OR sha1 LIKE ? OR md5 LIKE ? LIMIT ?",
             (digits + "%", digits + "%", digits + "%", limit)))
     return [{"id": analysis_id, "matched": why} for analysis_id, why in sorted(reasons.items(), reverse=True)[:limit]]
+
+
+def save_survey(conn: sqlite3.Connection, analysis_id: int, digest: str, runs: list[dict]) -> None:
+    """Keep the encoded runs found in a text, under the digest of that text."""
+    conn.execute("INSERT OR REPLACE INTO survey (analysis_id, digest, runs) VALUES (?, ?, ?)",
+                 (analysis_id, digest, json.dumps(runs)))
+    conn.commit()
+
+
+def get_survey(conn: sqlite3.Connection, analysis_id: int, digest: str) -> list[dict] | None:
+    """The runs kept for this text, or None when none were kept or they were found in another text."""
+    row = conn.execute("SELECT runs FROM survey WHERE analysis_id = ? AND digest = ?", (analysis_id, digest)).fetchone()
+    return json.loads(row["runs"]) if row else None
 
 
 def get_cached_report(conn: sqlite3.Connection, key: str) -> bytes | None:

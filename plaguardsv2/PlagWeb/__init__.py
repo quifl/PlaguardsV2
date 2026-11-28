@@ -2,7 +2,9 @@
 GuardModules pipeline."""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -22,6 +24,7 @@ from ..GuardModules import (
     PlagAssessment,
     PlagBatch,
     PlagConfig,
+    PlagDiff,
     PlagEngine,
     PlagEvidence,
     PlagExport,
@@ -87,13 +90,39 @@ def _plural(count: int, noun: str, plural: str | None = None) -> str:
 MAX_ENCODED_RUNS = 25
 
 
+# What the page itself prints of a long text; the rest is one request away (R10).
+PANE_CHARS = 60_000
+# A run longer than this is not put into a link to CyberChef: the link would be the size of the run.
+CHEF_RUN_CHARS = 100_000
+
+
+def _pane(text: str) -> dict:
+    """What the page prints of a long text: the first part, cut at the end of a line, and how much there is."""
+    if len(text) <= PANE_CHARS:
+        return {"text": text, "total": len(text), "shown": len(text), "cut": False}
+    end = text.rfind("\n", 0, PANE_CHARS)
+    shown = text[:end if end > PANE_CHARS // 2 else PANE_CHARS]
+    return {"text": shown, "total": len(text), "shown": len(shown), "cut": True}
+
+
+def _layer_tabs(analysis: dict, stored: dict) -> list[dict]:
+    """A tab for each layer whose text was kept, when the input had more than one."""
+    artifacts = (analysis.get("layers") or {}).get("artifacts") or []
+    if len(artifacts) < 2:
+        return []
+    return [{"path": art["layer_path"], "slug": art["layer_path"].replace("/", "-"), "language": art["language"],
+             "pane": "layer-" + art["layer_path"].replace("/", "-")}
+            for art in artifacts if art.get("layer_path") in stored]
+
+
 def _encoded_runs(text: str) -> list[dict]:
     """Encoded runs left in the deobfuscated script, each with the recipe that
     opens it, for the analysis page's CyberChef panel."""
     rows = []
     for run, result in PlagMagic.survey(text)[:MAX_ENCODED_RUNS]:
         rows.append({
-            "run": run,
+            "run": run if len(run) <= CHEF_RUN_CHARS else "",
+            "chef": len(run) <= CHEF_RUN_CHARS,
             "preview": run if len(run) <= 56 else run[:56] + "…",
             "length": len(run),
             "label": result.label if result else "",
@@ -361,9 +390,10 @@ def create_app(db_path: str | None = None) -> Flask:
         if data is None:
             return render_template("404.html"), 404
         # Same rows as the report, so the dashboard and the PDF never differ.
+        resolved_vars = data.get("resolved_vars") or {}
         resolved_display = [
             PlagReport._resolved_row(name, value)
-            for name, value in (data.get("resolved_vars") or {}).items()
+            for name, value in list(resolved_vars.items())[:PlagReport.RESOLVED_ROWS]
         ]
         intel_labels = {p["id"]: p["label"] for p in PlagConfig.PROVIDERS}
         intel_labels["scope"] = "Scope check"
@@ -386,10 +416,20 @@ def create_app(db_path: str | None = None) -> Flask:
                 if source != "scope" and result.get("verdict") != "not_checked"
             ]
             finding["intel_summary"] = PlagReport._summarise_intel(finding["intel_display"], scope)
+        # The survey depends on the deobfuscated text only: found once, kept under that text's digest.
+        deobfuscated = data.get("deobfuscated") or ""
+        digest = hashlib.sha256(deobfuscated.encode("utf-8", "replace")).hexdigest()
+        runs = PlagStore.get_survey(conn, analysis_id, digest)
+        if runs is None:
+            runs = _encoded_runs(deobfuscated)
+            PlagStore.save_survey(conn, analysis_id, digest, runs)
+        stored_layers = PlagStore.get_layer_texts(conn, analysis_id)
         return render_template(
             "result.html", analysis=data,
-            resolved_display=resolved_display, intel_labels=intel_labels,
-            encoded_runs=_encoded_runs(data.get("deobfuscated") or ""),
+            resolved_display=resolved_display, resolved_total=len(resolved_vars), intel_labels=intel_labels,
+            encoded_runs=runs,
+            panes={"original": _pane(data.get("original") or ""), "deobfuscated": _pane(deobfuscated)},
+            layer_tabs=_layer_tabs(data, stored_layers),
             # Split as the report splits them: a note about the run is not a transform.
             transforms=PlagReport._transform_entries(data.get("pass_log") or []),
             run_notes=PlagReport._status_entries(data.get("pass_log") or []),
@@ -402,6 +442,37 @@ def create_app(db_path: str | None = None) -> Flask:
             type_options=_type_options(data["findings"], type_label),
             analyst_name=PlagConfig.get_analyst_name(conn),
         )
+
+    @app.route("/analysis/<int:analysis_id>/text/<pane>")
+    def analysis_text(analysis_id, pane):
+        """The whole of one text of an analysis (the original, the deobfuscated script, or one layer), as plain
+        text with its control and invisible characters written out. The page loads a long text from here."""
+        conn = get_db()
+        data = PlagStore.get_analysis(conn, analysis_id)
+        if data is None:
+            return render_template("404.html"), 404
+        if pane == "original":
+            text = data.get("original") or ""
+        elif pane == "deobfuscated":
+            text = data.get("deobfuscated") or ""
+        elif re.fullmatch(r"layer-\d+(?:-\d+)*", pane):
+            layer = PlagStore.get_layer_texts(conn, analysis_id).get(pane[len("layer-"):].replace("-", "/"))
+            if layer is None:
+                return render_template("404.html"), 404
+            text = layer["text"]
+        else:
+            return render_template("404.html"), 404
+        return Response(PlagSanitize.visible(text), mimetype="text/plain", headers={
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @app.route("/analysis/<int:analysis_id>/compare")
+    def compare_texts(analysis_id):
+        """The original and the deobfuscated script side by side, with what changed marked."""
+        data = PlagStore.get_analysis(get_db(), analysis_id)
+        if data is None:
+            return render_template("404.html"), 404
+        diff = PlagDiff.side_by_side(data.get("original") or "", data.get("deobfuscated_raw") or "", with_summary=True)
+        return render_template("compare.html", analysis=data, diff=diff, rows=PlagDiff.collapse(diff["rows"]))
 
     @app.route("/analysis/<int:analysis_id>/status")
     def analysis_status(analysis_id):

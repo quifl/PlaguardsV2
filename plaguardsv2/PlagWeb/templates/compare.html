@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Compare analysis #{{ analysis.id }} - PlaguardsV2{% endblock %}
+{% block content %}
+<div class="section-title"><h2>Original and deobfuscated</h2></div>
+<p class="lede">Analysis #{{ analysis.id }}, {{ analysis.filename }}.
+  <a href="{{ url_for('view_analysis', analysis_id=analysis.id) }}">Back to the analysis</a></p>
+<p class="muted">{{ diff.changed }} changed, {{ diff.removed }} removed, {{ diff.added }} added, {{ diff.same }} unchanged
+  in the first {{ "{:,}".format(diff.compared_lines) }} lines.
+  {% if diff.truncated %}The comparison stops there: it shows at most {{ "{:,}".format(rows|length) }} rows of about {{ "{:,}".format(diff.total_rows) }}.{% endif %}</p>
+<div class="table-scroll">
+<table class="diff-table">
+  <colgroup><col class="diff-n"><col class="diff-text"><col class="diff-n"><col class="diff-text"></colgroup>
+  <tr><th></th><th>Original</th><th></th><th>Deobfuscated</th></tr>
+  {% for row in rows %}
+  {% if row.state == "skip" %}
+  <tr class="diff-row diff-skip"><td colspan="4">{{ "{:,}".format(row.skipped) }} unchanged lines</td></tr>
+  {% else %}
+  <tr class="diff-row diff-{{ row.state }}">
+    <td class="diff-n">{{ row.n_left if row.n_left else "" }}</td>
+    <td class="diff-text diff-left">{{ row.left|visible }}</td>
+    <td class="diff-n">{{ row.n_right if row.n_right else "" }}</td>
+    <td class="diff-text diff-right">{{ row.right|visible }}</td>
+  </tr>
+  {% endif %}
+  {% endfor %}
+</table>
+</div>
+{% endblock %}

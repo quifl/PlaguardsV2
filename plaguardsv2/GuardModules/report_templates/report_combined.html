@@ -559,7 +559,8 @@ obfuscation techniques that were detected but could not be fully resolved automa
 {% endif %}
 
 {% if s.resolved_display %}
-<h3>Statically resolved variables ({{ s.resolved_display|length }})</h3>
+<h3>Statically resolved variables ({{ s.resolved_total }})</h3>
+{% if s.resolved_total > s.resolved_display|length %}<p class="subtitle">Showing the first {{ s.resolved_display|length }} of {{ s.resolved_total }}. All of them are in the canonical JSON export.</p>{% endif %}
 <p style="font-size:8.2pt;color:#000000;margin:2px 0 4px 0;">
   Values reconstructed by folding literals through concatenation, encoding and
   string operations. Nothing was executed to obtain them. Indicators inside these
