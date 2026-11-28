@@ -76,21 +76,32 @@ def requeue_stale(conn: sqlite3.Connection, now: float | None = None) -> int:
     """Queue again every running job whose heartbeat stopped; one that has been tried MAX_ATTEMPTS times
     is marked failed instead, so a job that kills its worker cannot do so for ever."""
     now = time.time() if now is None else now
+    cutoff = now - STALE_SECONDS
     stale = conn.execute(
         "SELECT id, analysis_id, attempts FROM jobs WHERE status = 'running' AND COALESCE(heartbeat_at, started_at, 0) < ?",
-        (now - STALE_SECONDS,)).fetchall()
+        (cutoff,)).fetchall()
+    changed = 0
     for row in stale:
+        # Another worker may have taken the job over since the list was read: each update repeats the test,
+        # and only a job that is still running and still stale is touched.
         if row["attempts"] >= MAX_ATTEMPTS:
-            conn.execute("UPDATE jobs SET status = 'failed', finished_at = ?, error = ? WHERE id = ?",
-                         (now, "stopped responding three times", row["id"]))
-            PlagStore.set_enrich_status(conn, row["analysis_id"], "failed",
-                                        ["Threat-intel lookups failed: the job stopped responding three times"],
-                                        PlagEnrich.NOTE_PREFIXES)
+            done = conn.execute(
+                "UPDATE jobs SET status = 'failed', finished_at = ?, error = ? WHERE id = ? AND status = 'running' "
+                "AND COALESCE(heartbeat_at, started_at, 0) < ?",
+                (now, "stopped responding three times", row["id"], cutoff)).rowcount
+            if done:
+                PlagStore.set_enrich_status(conn, row["analysis_id"], "failed",
+                                            ["Threat-intel lookups failed: the job stopped responding three times"],
+                                            PlagEnrich.NOTE_PREFIXES)
         else:
-            conn.execute("UPDATE jobs SET status = 'queued', owner = '' WHERE id = ?", (row["id"],))
-            conn.execute("UPDATE analyses SET enrich_status = 'queued' WHERE id = ?", (row["analysis_id"],))
+            done = conn.execute(
+                "UPDATE jobs SET status = 'queued', owner = '' WHERE id = ? AND status = 'running' "
+                "AND COALESCE(heartbeat_at, started_at, 0) < ?", (row["id"], cutoff)).rowcount
+            if done:
+                conn.execute("UPDATE analyses SET enrich_status = 'queued' WHERE id = ?", (row["analysis_id"],))
+        changed += bool(done)
     conn.commit()
-    return len(stale)
+    return changed
 
 
 def claim(conn: sqlite3.Connection, owner: str | None = None) -> dict | None:

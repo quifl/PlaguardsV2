@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -128,26 +129,47 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
     CREATE TABLE IF NOT EXISTS, so databases created by an earlier version
     keep their old shape and need this to pick up new columns."""
     existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-    if column not in existing:
+    if column in existing:
+        return
+    try:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    except sqlite3.OperationalError as exc:
+        # Another connection (a second worker, the dashboard's job thread) added it between the check and here.
+        if "duplicate column name" not in str(exc).lower():
+            raise
 
 
-def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
-    path = Path(db_path) if db_path else DEFAULT_DB_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    # Waits up to 5s on a locked database instead of failing at once, so ordinary
-    # contention from a concurrent batch doesn't become per-file failures.
-    conn.execute("PRAGMA busy_timeout = 5000")
-    # Deleted samples are overwritten with zeros, not left in free pages: History holds scripts the
-    # analyst believes hostile, and "clear history" should mean it. WAL lets a report render while a
-    # batch is writing; an in-memory database and a file system without it keep their own mode.
-    conn.execute("PRAGMA secure_delete = ON")
-    if str(path) != ":memory:":
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
+# One thread at a time sets a new database up. Several processes starting together (gunicorn workers) cannot
+# share this lock, so the steps below also wait for each other with a retry.
+_INIT_LOCK = threading.Lock()
+_BUSY_RETRIES = 60
+_BUSY_WAIT_SECONDS = 0.05
+
+
+def _is_busy(exc: sqlite3.OperationalError) -> bool:
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def _use_wal(conn: sqlite3.Connection) -> None:
+    """Switch the database to write-ahead logging, which lets a report render while a batch is writing.
+
+    The mode is stored in the file, so only the first connection ever switches. Switching needs the file to
+    itself, and SQLite refuses at once (it does not wait for the busy timeout) when another connection has it
+    open: that is retried. A file system that cannot do WAL, or a file that stays busy, keeps the mode it has."""
+    for _ in range(_BUSY_RETRIES):
+        try:
+            if str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal":
+                return
+            conn.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if not _is_busy(exc):
+                raise
+        time.sleep(_BUSY_WAIT_SECONDS)
+
+
+def _create_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     _ensure_column(conn, "analyses", "source_kind", "TEXT NOT NULL DEFAULT 'pasted'")
     _ensure_column(conn, "analyses", "resolved_vars", "TEXT NOT NULL DEFAULT '{}'")
@@ -182,6 +204,38 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
         _ensure_column(conn, "analyses", column, ddl)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_analyses_sha256 ON analyses (sha256)")
     conn.commit()
+
+
+def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
+    path = Path(db_path) if db_path else DEFAULT_DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    # Waits up to 5s on a locked database instead of failing at once, so ordinary
+    # contention from a concurrent batch doesn't become per-file failures.
+    conn.execute("PRAGMA busy_timeout = 5000")
+    # Deleted samples are overwritten with zeros, not left in free pages: History holds scripts the
+    # analyst believes hostile, and "clear history" should mean it. WAL lets a report render while a
+    # batch is writing; an in-memory database and a file system without it keep their own mode.
+    conn.execute("PRAGMA secure_delete = ON")
+    try:
+        with _INIT_LOCK:
+            if str(path) != ":memory:":
+                _use_wal(conn)
+                conn.execute("PRAGMA synchronous = NORMAL")
+            for attempt in range(_BUSY_RETRIES):
+                try:
+                    _create_schema(conn)
+                    break
+                except sqlite3.OperationalError as exc:
+                    # Every step is idempotent, so a step that met another process's write is simply run again.
+                    if not _is_busy(exc) or attempt == _BUSY_RETRIES - 1:
+                        raise
+                    time.sleep(_BUSY_WAIT_SECONDS)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

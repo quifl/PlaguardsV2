@@ -47,13 +47,22 @@ class RateLimiter:
             now = time.monotonic()
             return [now - t for t in self._calls if now - t <= self.period]
 
-    def restore(self, ages: list[float]) -> None:
+    def restore(self, ages: list[float], tolerance: float = 0.25) -> None:
         """Take over a window another process spent (ages in seconds, as `snapshot()` gives them), so
-        that two processes working one after the other share one quota."""
+        that two processes working one after the other share one quota. A call this limiter made itself
+        comes back in the saved window with the same age (within `tolerance`): it is counted once."""
         with self._lock:
             now = time.monotonic()
             mine = [now - t for t in self._calls]
-            merged = sorted((age for age in [*mine, *ages] if 0 <= age <= self.period), reverse=True)
+            unmatched = list(mine)
+            extra = []
+            for age in sorted(a for a in ages if 0 <= a <= self.period):
+                at = next((i for i, own in enumerate(unmatched) if abs(own - age) <= tolerance), None)
+                if at is None:
+                    extra.append(age)
+                else:
+                    del unmatched[at]
+            merged = sorted((age for age in [*mine, *extra] if 0 <= age <= self.period), reverse=True)
             self._calls = deque(now - age for age in merged[-self.max_calls:])
 
 
