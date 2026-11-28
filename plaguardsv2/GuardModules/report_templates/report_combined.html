@@ -1,3 +1,4 @@
+{% from "report_parts.html" import attack_matrix, method_box -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -469,6 +470,8 @@
   {% endif %}
 </div>
 
+{{ attack_matrix(s.attack_rows) }}
+
 {% if s.grouped_findings %}
 <h2 class="pb">Finding details</h2>
 {% for group in s.grouped_findings %}
@@ -613,6 +616,8 @@ its own layer. Layer 1 is the submitted input.</div>
 </table>
 {% endif %}
 {% endif %}
+
+{{ method_box(s.method) }}
 
 <h2 class="pb">Appendix A: Deobfuscated script</h2>
 <div class="subtitle">Transforms applied, the input's own line structure left intact.</div>

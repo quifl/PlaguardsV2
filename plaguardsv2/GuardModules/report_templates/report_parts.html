@@ -1,0 +1,55 @@
+{#- Sections that both report templates print. They are written once here so the single report and the combined
+    one cannot drift apart. A macro sees nothing of the page it is called from, so each template hands it the
+    data it prints (`s.attack_rows` in the combined report). -#}
+
+{% macro attack_matrix(rows) %}
+{% if rows %}
+<h2>MITRE ATT&amp;CK techniques observed</h2>
+<div class="subtitle">The techniques the findings point to, under the tactic each one serves. A technique that
+serves two tactics is listed under both. Findings marked false positive are left out.</div>
+<table class="grid">
+  <tr>
+    <th style="width:17%;">Tactic</th><th style="width:30%;">Technique</th>
+    <th style="width:9%;">Findings</th><th>Evidence</th>
+  </tr>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.tactic }}</td>
+    <td>{{ row.label }}</td>
+    <td>{{ row.count }}</td>
+    <td class="mono">{% for value in row.evidence_wrapped %}{% for part in value %}{{ part }}<br/>{% endfor %}{% endfor %}{% if row.more %}<span class="sub">and {{ row.more }} more</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endmacro %}
+
+{% macro method_box(method) %}
+<h2 class="pb">Method and limits</h2>
+<div class="subtitle">What produced this report, and how far it reaches. Read this before relying on a value.</div>
+<table class="meta">
+  <tr>
+    <td class="k">Tool version</td><td>{{ method.tool_version }}</td>
+    <td class="k">Rule pack</td><td>{{ method.rules_version }}</td>
+  </tr>
+  <tr>
+    <td class="k">Pipeline</td><td>{{ method.pipeline }}</td>
+    <td class="k">Run time</td><td>{{ method.duration_text }}</td>
+  </tr>
+  <tr>
+    <td class="k">Lookups</td>
+    <td colspan="3">{{ method.intel_mode }}
+      {% if method.lookups_last_at %}<span class="sub">Last answer {{ method.lookups_last_at }}{% if method.providers_answered %}, from {{ method.providers_answered|join(", ") }}{% endif %}</span>{% endif %}
+      {% if method.lookup_state_note %}<span class="sub">{{ method.lookup_state_note }}</span>{% endif %}</td>
+  </tr>
+  <tr>
+    <td class="k">Limits reached</td>
+    <td colspan="3">{% if method.limits_hit %}{% for note in method.limits_hit %}{{ note }}{% if not loop.last %}<br/>{% endif %}{% endfor %}{% else %}None{% endif %}</td>
+  </tr>
+  <tr>
+    <td class="k">Canonical JSON SHA-256</td>
+    <td class="mono" colspan="3" style="font-size:7.4pt;">{{ method.canonical_sha256 if method.canonical_sha256 else "not available: only the layered pipeline records one" }}</td>
+  </tr>
+</table>
+{% if method.legacy_note %}<div class="note">{{ method.legacy_note }}</div>{% endif %}
+{% endmacro %}

@@ -28,7 +28,8 @@ TEXT = {
 }
 # Sources needed to call a value clean.
 CLEAN_SOURCES = 2
-_ANSWERS = ("malicious", "suspicious", "clean", "unknown")
+# The verdicts that mean a source answered; a failed or skipped lookup is not one.
+ANSWERS = ("malicious", "suspicious", "clean", "unknown")
 
 
 def _names(rows: list[dict], verdict: str) -> str:
@@ -50,7 +51,7 @@ def summarise_rows(rows: list[dict], scope: dict | None = None) -> dict:
 
     verdicts = [r.get("verdict", "unknown") for r in scored]
     failed = verdicts.count("error")
-    answered = [v for v in verdicts if v in _ANSWERS]
+    answered = [v for v in verdicts if v in ANSWERS]
     clean = verdicts.count("clean")
     if "malicious" in verdicts:
         headline = "malicious"

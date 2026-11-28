@@ -23,6 +23,7 @@ from . import (
     PlagExplain,
     PlagGeo,
     PlagGrep,
+    PlagMethod,
     PlagMitre,
     PlagSanitize,
     PlagStore,
@@ -114,7 +115,8 @@ VALUE_WRAP_COLUMNS = 30
 CONTEXT_WRAP_COLUMNS = 88
 # The resolved-variables table gives its value column about two thirds.
 RESOLVED_WRAP_COLUMNS = 74
-_VALUE_BREAK_AFTER = "/].-_:?&=,;"
+# A backslash too: a registry key or a Windows path breaks between its parts, not in the middle of a word.
+_VALUE_BREAK_AFTER = "/].-_:?&=,;\\"
 
 
 def _wrap_value(value: str, width: int = VALUE_WRAP_COLUMNS) -> list[str]:
@@ -220,6 +222,21 @@ def geo_for_findings(findings: list[dict], conn, analysis_id=None) -> dict[str, 
     stored = PlagStore.get_geo(conn, analysis_id) if conn is not None and analysis_id else {}
     missing = [h for h in hosts if h not in stored]
     return {**PlagGeo.locate_many(missing, conn, network=False), **{h: stored[h] for h in hosts if h in stored}}
+
+
+# The evidence column of the ATT&CK table is about two fifths of the page, in 7.6pt Courier.
+ATTACK_WRAP_COLUMNS = 34
+
+
+def _attack_rows(findings: list[dict]) -> list[dict]:
+    """The ATT&CK matrix as the report prints it. The evidence is each finding's displayed value (defanged,
+    made visible and, in a redacted copy, replaced by its token), wrapped to fit the column."""
+    rows = PlagMitre.matrix([{**f, "value": f["display_value"]} for f in findings])
+    for row in rows:
+        row["label"] = PlagMitre.describe(row["technique"])
+        row["evidence_wrapped"] = [_wrap_value(value, ATTACK_WRAP_COLUMNS) for value in row["evidence"]]
+        row["more"] = row["count"] - len(row["evidence"])
+    return rows
 
 
 def _resolved_row(name: str, value) -> dict:
@@ -359,12 +376,10 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
 
     findings = [_as_dict(f, i + 1) for i, f in enumerate(analysis.get("findings", []))]
     # A verdict is true as of the moment the provider gave it; the report says when that was.
-    tz = PlagConfig.format_utc_offset(utc_offset)
     for f in findings:
         for row in f["intel_display"]:
             if row.get("checked_at"):
-                moment = datetime.fromtimestamp(row["checked_at"], tz=timezone.utc) + timedelta(hours=utc_offset)
-                row["as_of"] = f"{moment.strftime('%Y-%m-%d %H:%M')} ({tz})"
+                row["as_of"] = PlagMethod.moment_text(row["checked_at"], utc_offset)
     geo_map = geo_for_findings(findings, conn, analysis.get("id"))
     for f in findings:
         f["geo_rows"] = PlagGeo.describe(geo_map.get(_geo_host(f))) if f.get("type") in ("ip", "ip_port") else []
@@ -400,9 +415,12 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     resolved_vars = analysis.get("resolved_vars") or {}
     resolved_display = [_resolved_row(name, value) for name, value in resolved_vars.items()]
     rows = layer_rows(analysis.get("layers"), findings)
+    attack_rows = _attack_rows(findings)
 
     return {
         "layer_rows": rows,
+        "attack_rows": attack_rows,
+        "method": PlagMethod.facts(normalized, utc_offset),
         "layer_notes": layer_notes(analysis.get("layers")) if rows else [],
         "analysis": normalized,
         "grouped_findings": grouped,
@@ -425,7 +443,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         "deobfuscated_raw_lines": _numbered_lines(
             analysis.get("deobfuscated_raw") or analysis.get("deobfuscated", "")
         ),
-        "toc": _toc(bool(grouped), bool(rows)),
+        "toc": _toc(bool(grouped), bool(rows), bool(attack_rows)),
         "resolved_vars": resolved_vars,
         "resolved_display": resolved_display,
         "pass_log_display": [
@@ -445,29 +463,31 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
 _SECTIONS = [
     ("summary", "Analysis Summary", "Analysis Summary"),
     ("indicators", "Indicators at a glance", "Indicators at a glance"),
+    ("attack", "MITRE ATT&CK techniques observed", "MITRE ATT&CK techniques"),
     ("details", "Finding details", "Finding details"),
     ("deobfuscation", "Deobfuscation", "Deobfuscation"),
     ("layers", "Layers of the input", "Layers"),
+    ("method", "Method and limits", "Method and limits"),
     ("appendix-a", "Appendix A", "Appendix A: Deobfuscated script"),
     ("appendix-b", "Appendix B", "Appendix B: Original input"),
 ]
 
 
-def _sections_for(has_grouped_findings: bool, has_layers: bool = False):
-    """Finding details only exists when there is something to detail, and
-    Layers only when the input held more than one."""
-    return [s for s in _SECTIONS
-            if (has_grouped_findings or s[0] != "details") and (has_layers or s[0] != "layers")]
+def _sections_for(has_grouped_findings: bool, has_layers: bool = False, has_attack: bool = False):
+    """Finding details only exists when there is something to detail, Layers only when the input held more
+    than one, and the ATT&CK table only when a finding maps to a technique."""
+    present = {"details": has_grouped_findings, "layers": has_layers, "attack": has_attack}
+    return [s for s in _SECTIONS if present.get(s[0], True)]
 
 
-def _toc(has_grouped_findings: bool, has_layers: bool = False) -> list[dict]:
+def _toc(has_grouped_findings: bool, has_layers: bool = False, has_attack: bool = False) -> list[dict]:
     """Contents entries for a single-analysis report."""
     return [
         {
             "anchor": f"sec-{slug}", "heading": heading, "title": title,
             "number": str(i), "level": 1,
         }
-        for i, (slug, heading, title) in enumerate(_sections_for(has_grouped_findings, has_layers), 1)
+        for i, (slug, heading, title) in enumerate(_sections_for(has_grouped_findings, has_layers, has_attack), 1)
     ]
 
 
@@ -490,7 +510,7 @@ def _combined_toc(sections: list[dict]) -> list[dict]:
         # No "Analysis Summary" sub-entry: in a combined report the analysis heading
         # is the summary, so the entry would point at nothing.
         subs = [s for s in _sections_for(bool(section.get("grouped_findings")),
-                                         bool(section.get("layer_rows")))
+                                         bool(section.get("layer_rows")), bool(section.get("attack_rows")))
                 if s[0] != "summary"]
         for j, (slug, heading, title) in enumerate(subs, 1):
             entries.append({
