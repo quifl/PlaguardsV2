@@ -12,28 +12,39 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 
+from . import PlagEndpoints
 from .PlagRules import SIGNATURES
 
 WEB_SCHEMES = frozenset({"http", "https", "ftp"})
-RESERVED_TLDS ={"invalid", "example", "test", "localhost", "local", "internal", "home", "lan"}
+RESERVED_TLDS = {"invalid", "example", "test", "localhost", "local", "internal", "home", "lan"}
 
 # Local rule names share the "signature" type with malware families, but name
 # a technique, so MalwareBazaar rejects them every time.
 _LOCAL_RULE_NAMES = {sig["name"] for sig in SIGNATURES}
 
 
+def _split_url(value: str) -> tuple[str, str, str]:
+    """(scheme, authority, rest) of a URL or a bare host. The authority ends at the first of `/ ? #` or a
+    backslash, which browsers read as a slash. The check of a URL and the value that is sent both read it
+    here, so they cannot disagree about which host the URL has."""
+    scheme, found, rest = value.strip().partition("://")
+    if not found:
+        scheme, rest = "", value.strip()
+    cut = min((at for at in (rest.find(c) for c in "/?#\\") if at >= 0), default=len(rest))
+    return scheme, rest[:cut], rest[cut:]
+
+
 def _host_of(value: str) -> str:
-    host = value.strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
-    host = host.split("/", 1)[0].split("?", 1)[0]
+    host = _split_url(value)[1]
     if "@" in host:
         host = host.rsplit("@", 1)[1]
     if host.startswith("["):                       # bracketed IPv6
         host = host[1:].split("]", 1)[0]
     elif host.count(":") == 1:                     # host:port
         host = host.split(":", 1)[0]
-    return host.strip().rstrip(".").lower()
+    host = host.strip().rstrip(".").lower()
+    # `http://0xC0.0xA8.0x01.0x01/`, `http://3232235777/` and `http://127.1/` are addresses to a resolver.
+    return PlagEndpoints.numeric_host(host) or host
 
 
 def _ip_reason(host: str) -> str | None:
@@ -41,6 +52,8 @@ def _ip_reason(host: str) -> str | None:
         addr = ipaddress.ip_address(host)
     except ValueError:
         return None
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped                    # ::ffff:10.0.0.1 is 10.0.0.1, whatever the Python version says
     # Documentation ranges are checked first: ipaddress reports RFC 5737
     # blocks as `is_private`, which would otherwise mislabel them.
     for net in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32"):
@@ -54,6 +67,9 @@ def _ip_reason(host: str) -> str | None:
         return "private/internal address: not present in public reputation data"
     if addr.is_multicast or addr.is_reserved or addr.is_unspecified:
         return "reserved address range: not present in public reputation data"
+    if not addr.is_global:
+        # Not private to ipaddress, and not public either: carrier-grade NAT space (100.64.0.0/10), for one.
+        return "non-public address range: not present in public reputation data"
     return None
 
 
@@ -144,9 +160,7 @@ def outgoing(finding_type: str, value: str, policy: Policy = DEFAULT_POLICY) -> 
     string is a secret of whoever the script was written against."""
     if finding_type != "url" or policy.url == "full" or "://" not in value:
         return value
-    scheme, rest = value.split("://", 1)
-    cut = min((at for at in (rest.find(c) for c in "/?#") if at >= 0), default=len(rest))
-    authority, path = rest[:cut], rest[cut:]
+    scheme, authority, path = _split_url(value)
     authority = authority.rsplit("@", 1)[-1]
     for mark in "?#":
         path = path.split(mark, 1)[0]
