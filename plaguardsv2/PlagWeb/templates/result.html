@@ -45,6 +45,13 @@
   </div>
 </div>
 
+{% if analysis.status == "failed" %}
+<div class="flash flash-error">
+  <strong>This analysis failed.</strong> {{ failure_reason|visible }}
+  <span class="muted">The text that was sent is kept below, with its hash, so it can be sent again.</span>
+</div>
+{% endif %}
+
 <div class="split">
   <section class="pane">
     <h3>Deobfuscated Script</h3>

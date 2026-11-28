@@ -38,6 +38,8 @@ from ..GuardModules import (
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
+# What the dashboard says when the engine raised on a paste or an upload: the failed analysis is kept.
+_FAILED_MESSAGE = "The analysis failed. It is saved in History with the reason and the text that was sent."
 MAX_NOTE_CHARS = 2000
 
 
@@ -53,6 +55,14 @@ def _redact_argument() -> dict:
     reaches url_for: an argument named like a route parameter (analysis_id) or like one of its own
     (_method) raised a 500, and the rest was never meant to be chosen by whoever built the link."""
     return {"redact": "1"} if request.args.get("redact") == "1" else {}
+
+
+def _failure_of(analysis: dict) -> str:
+    """The reason a failed analysis stored, or ""."""
+    if analysis.get("status") != "failed":
+        return ""
+    prefix = "Analysis failed: "
+    return next((str(line)[len(prefix):] for line in analysis.get("pass_log") or [] if str(line).startswith(prefix)), "")
 
 
 def _plural(count: int, noun: str, plural: str | None = None) -> str:
@@ -209,6 +219,8 @@ def create_app(db_path: str | None = None) -> Flask:
 
             # Only a lone file that never became a batch goes straight to its result page.
             if outcome["batch_id"] is None and len(created) == 1:
+                if outcome["failed_count"]:
+                    flash(_FAILED_MESSAGE, "error")
                 if skipped:
                     flash(f"Skipped {len(skipped)}: {', '.join(skipped[:6])}"
                           + (" …" if len(skipped) > 6 else ""), "error")
@@ -245,12 +257,15 @@ def create_app(db_path: str | None = None) -> Flask:
                   f"Analyze a smaller part of it, or split it into several files.", "error")
             return redirect(url_for("index"))
 
-        result = PlagEngine.run_analysis(
-            text, filename="pasted-script", skip_intel=skip_intel, conn=conn,
+        result = PlagEngine.analyse_or_record(
+            text, "pasted-script", conn, skip_intel=skip_intel,
             source_kind="pasted", max_run_seconds=PlagConfig.web_max_run_seconds(), defer_intel=True,
             evidence=PlagEvidence.of_text(text, PlagEvidence.BASIS_PASTE),
         )
-        PlagJobs.kick(app.config["DB_PATH"])
+        if result.get("status") == "failed":
+            flash(_FAILED_MESSAGE, "error")
+        else:
+            PlagJobs.kick(app.config["DB_PATH"])
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
     @app.route("/example", methods=["POST"])
@@ -264,19 +279,22 @@ def create_app(db_path: str | None = None) -> Flask:
 
         conn = get_db()
         received = PlagEvidence.receive(sample.read_bytes())
-        result = PlagEngine.run_analysis(
+        result = PlagEngine.analyse_or_record(
             received,
-            filename="example-analysis.ps1",
+            "example-analysis.ps1",
+            conn,
             evidence=received.evidence,
             # The IOC check is part of an analysis, so the demo runs it too;
             # ?intel=0 opts out for an offline walkthrough.
             skip_intel=request.args.get("intel", "1") == "0",
-            conn=conn,
             source_kind="file",
             max_run_seconds=PlagConfig.web_max_run_seconds(), defer_intel=True,
         )
-        PlagJobs.kick(app.config["DB_PATH"])
-        flash("Loaded the bundled example analysis.", "success")
+        if result.get("status") == "failed":
+            flash(_FAILED_MESSAGE, "error")
+        else:
+            PlagJobs.kick(app.config["DB_PATH"])
+            flash("Loaded the bundled example analysis.", "success")
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
 
     @app.route("/lookup", methods=["POST"])
@@ -361,6 +379,7 @@ def create_app(db_path: str | None = None) -> Flask:
             layer_rows=PlagReport.layer_rows(data.get("layers"), data["findings"]),
             layer_notes=PlagReport.layer_notes(data.get("layers")),
             evidence_label=PlagEvidence.label(data.get("evidence")),
+            failure_reason=_failure_of(data),
         )
 
     @app.route("/analysis/<int:analysis_id>/status")

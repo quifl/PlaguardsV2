@@ -533,6 +533,39 @@ def run_analysis(
     }
 
 
+FAILURE_REASON_CHARS = 500
+
+
+def failure_reason(exc: BaseException) -> str:
+    """What an analysis that raised says about itself: the kind of error and its message, kept short."""
+    text = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    return text if len(text) <= FAILURE_REASON_CHARS else text[:FAILURE_REASON_CHARS - 1] + "\u2026"
+
+
+def analyse_or_record(text: str, filename: str, conn: sqlite3.Connection | None, **kwargs) -> dict:
+    """`run_analysis` for one input that keeps its own failure.
+
+    A script that makes the engine raise used to answer a batch's file with a failed row and a lone paste or
+    upload with a 500 and nothing stored. Here the failure is stored the same way for both: a failed analysis
+    with the reason, the text that was sent and its hashes. The result has `status` "failed" and `error`.
+    Without a database there is nowhere to keep it, and the exception goes on."""
+    started_at, perf_start = time.time(), time.perf_counter()
+    try:
+        return run_analysis(text, filename=filename, conn=conn, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - recorded, then reported to the caller
+        if conn is None:
+            raise
+        reason = failure_reason(exc)
+        evidence = kwargs.get("evidence") or getattr(text, "evidence", None) or PlagEvidence.of_text(str(text))
+        analysis_id = PlagStore.save_failed_analysis(
+            conn, filename, reason, source_kind=kwargs.get("source_kind", "file"), batch_id=kwargs.get("batch_id"),
+            started_at=started_at, completed_at=time.time(),
+            duration_ms=(time.perf_counter() - perf_start) * 1000,
+            evidence={**evidence, "tool_version": __version__, "rules_version": RULES_VERSION},
+            original_text=str(text))
+        return {"id": analysis_id, "filename": filename, "status": "failed", "error": reason, "findings": []}
+
+
 def run_batch_analysis(
     batch: list[tuple[str, str]],
     batch_label: str,
@@ -568,14 +601,15 @@ def run_batch_analysis(
     still raised.
     """
     if len(batch) <= 1:
-        created = [
-            run_analysis(text, filename=name, skip_intel=skip_intel, conn=conn,
-                        use_cache=use_cache, source_kind="file", defer_intel=defer_intel,
-                        evidence=getattr(text, "evidence", None),
-                        max_run_seconds=_file_budget(max_run_seconds, request_budget_s, 0.0))["id"]
+        results = [
+            analyse_or_record(text, name, conn, skip_intel=skip_intel, use_cache=use_cache, source_kind="file",
+                              defer_intel=defer_intel, evidence=getattr(text, "evidence", None),
+                              max_run_seconds=_file_budget(max_run_seconds, request_budget_s, 0.0))
             for name, text in batch
         ]
-        return {"batch_id": None, "created_ids": created, "failed_count": 0, "skipped": [], "partial": False}
+        return {"batch_id": None, "created_ids": [r["id"] for r in results],
+                "failed_count": sum(1 for r in results if r.get("status") == "failed"),
+                "skipped": [], "partial": False}
 
     perf_start = time.perf_counter()
     batch_id = PlagStore.create_batch(conn, batch_label, time.time())
@@ -614,7 +648,7 @@ def run_batch_analysis(
                     batch_id=batch_id, started_at=file_started_at,
                     completed_at=time.time(),
                     duration_ms=(time.perf_counter() - file_perf_start) * 1000,
-                    evidence=getattr(text, "evidence", None),
+                    evidence=getattr(text, "evidence", None), original_text=str(text),
                 )
     except BaseException:
         cancelled = True

@@ -302,16 +302,18 @@ def save_failed_analysis(conn: sqlite3.Connection, filename: str, error: str,
                           source_kind: str = "file", batch_id: int | None = None,
                           started_at: float | None = None,
                           completed_at: float | None = None,
-                          duration_ms: float | None = None, evidence: dict | None = None) -> int:
+                          duration_ms: float | None = None, evidence: dict | None = None,
+                          original_text: str = "") -> int:
     """Persist a placeholder row for a file that raised during analysis.
 
     Reuses save_analysis's own INSERT rather than a parallel one, so a failed
     file still gets a normal analyses row - findings-less, with the error as
     its only pass_log entry - and shows up in History with accurate timing
-    instead of silently vanishing from the batch.
+    instead of silently vanishing from the batch. The text that was sent is
+    kept, so the analyst can see what failed and send it again.
     """
     return save_analysis(
-        conn, filename, original_text="", deobfuscated_text="",
+        conn, filename, original_text=original_text, deobfuscated_text="",
         pass_log=[f"Analysis failed: {error}"], truncated=False, findings=[],
         source_kind=source_kind, batch_id=batch_id, status="failed",
         started_at=started_at, completed_at=completed_at, duration_ms=duration_ms, evidence=evidence,
