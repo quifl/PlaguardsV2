@@ -187,6 +187,14 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
         partial |= masked.partial
         group = PlagGrep.scan(art.content, masked.text, PlagTrace.enrichment_text(traced, masked.hidden),
                               sources_out=found_in, trim_escapes=True, signature_blocks=True, language=art.language)
+        # What only one of several values a variable may hold would give: reported, and marked conditional.
+        alternatives = PlagTrace.conditional_text(traced)
+        if alternatives:
+            have = {(f.type, f.value.lower()) for f in group}
+            for f in PlagGrep.scan("", "", alternatives, sources_out=found_in, trim_escapes=True, language=art.language):
+                if (f.type, f.value.lower()) not in have:
+                    f.conditional = True
+                    group.append(f)
         if masked.text is not art.final:
             for f in group:             # a path that ran into a blanked edge ends in the blanks: not part of it
                 if f.type in ("file_path", "unc_path"):
@@ -253,6 +261,8 @@ def _how(layered, art, finding) -> str:
         steps.append("as written")
     elif "deobfuscated" in finding.sources:
         steps.append("resolved by folding")
+    elif getattr(finding, "conditional", False):
+        steps.append("one of several values of a traced variable")
     else:
         steps.append("value of a traced variable")
     return " > ".join(steps)

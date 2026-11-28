@@ -230,6 +230,7 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "findings", "role", "TEXT NOT NULL DEFAULT ''")
     _ensure_column(conn, "findings", "line", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "findings", "occurrences", "INTEGER NOT NULL DEFAULT 1")
+    _ensure_column(conn, "findings", "conditional", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(conn, "findings", "sources", "TEXT NOT NULL DEFAULT '[]'")
     _ensure_column(conn, "findings", "how", "TEXT NOT NULL DEFAULT ''")
     # Who last decided on a finding and when, and the analyst's conclusion about the whole analysis (R9).
@@ -321,14 +322,14 @@ def save_analysis(conn: sqlite3.Connection, filename: str, original_text: str,
     for f in findings:
         fcur = conn.execute(
             "INSERT INTO findings (analysis_id, type, value, context, mitre, severity, "
-            "description, defanged, layer, confidence, partial, role, line, occurrences, sources, how) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "description, defanged, layer, confidence, partial, role, line, occurrences, sources, how, conditional) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (analysis_id, f.type, f.value, f.context, json.dumps(f.mitre), f.severity,
              f.description, int(f.defanged), getattr(f, "layer", "") or "",
              getattr(f, "confidence", "medium") or "medium", int(bool(getattr(f, "partial", False))),
              getattr(f, "role", "") or "", int(getattr(f, "line", 0) or 0),
              int(getattr(f, "occurrences", 1) or 1), json.dumps(list(getattr(f, "sources", ()) or ())),
-             getattr(f, "how", "") or ""),
+             getattr(f, "how", "") or "", int(bool(getattr(f, "conditional", False)))),
         )
         finding_id = fcur.lastrowid
         for source, result in getattr(f, "intel", {}).items():
@@ -413,6 +414,7 @@ def get_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
         fd["mitre"] = json.loads(fd["mitre"]) if fd["mitre"] else []
         fd["defanged"] = bool(fd["defanged"])
         fd["partial"] = bool(fd.get("partial"))
+        fd["conditional"] = bool(fd.get("conditional"))
         fd["sources"] = json.loads(fd.get("sources") or "[]")
         intel_rows = conn.execute(
             "SELECT source, verdict, detail, checked_at FROM finding_intel WHERE finding_id = ? ORDER BY source",

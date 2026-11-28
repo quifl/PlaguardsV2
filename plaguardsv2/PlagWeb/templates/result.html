@@ -334,6 +334,7 @@
         <span class="finding-type">{{ f.type | type_label }}</span>
         <span class="finding-value mono">{{ f.value|visible }}</span>
         {% if layer_rows and f.layer and f.layer != "1" %}<span class="badge badge-unknown" title="Found in layer path {{ f.layer }}">layer {{ f.layer.split("/")[-1] }}</span>{% endif %}
+        {% if f.conditional %}<span class="badge badge-medium" title="One of several values the script may use: a condition it does not decide picks one">conditional</span>{% endif %}
         <span class="finding-chevron"><i class="bi bi-chevron-down"></i></span>
       </summary>
 

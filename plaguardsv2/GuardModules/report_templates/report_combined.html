@@ -434,7 +434,7 @@
   </tr>
   <tr>
     <td class="dk">Severity</td>
-    <td class="c-{{ f.severity }}">{{ f.severity_label }}{% if f.defanged %} &nbsp;<i>value was defanged in source</i>{% endif %}</td>
+    <td class="c-{{ f.severity }}">{{ f.severity_label }}{% if f.defanged %} &nbsp;<i>value was defanged in source</i>{% endif %}{% if f.conditional %} &nbsp;<i>one of several values the script may use</i>{% endif %}</td>
   </tr>
   {% if f.description %}
   <tr><td class="dk">What it means</td><td>{{ f.description }}</td></tr>

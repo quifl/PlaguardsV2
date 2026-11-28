@@ -23,18 +23,20 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
-from . import PlagBinding, PlagEval, PlagEvalX
+from . import PlagBinding, PlagEval, PlagEvalX, PlagInterpChoice
 from .PlagInterpCore import (
     LAYER_SECONDS,
     WORK_CHARS,
     WORK_GROWTH,
     Budget,
+    Overlay,
     Stop,
     Unsupported,
 )
 
 UNKNOWN = PlagEval.UNKNOWN
 Hashtable = PlagEval.Hashtable
+Choice = PlagEval.Choice
 
 _CONSTRUCT_RE = re.compile(r"(?i)(?:foreach|for|while|do|if|function|filter|switch|try|trap)\b(?!-)")
 _CONTINUATION_RE = re.compile(r"(?i)(?:else|elseif|catch|finally)\b(?!-)")
@@ -276,8 +278,8 @@ def _truthy(value):
 # ---- the interpreter ---------------------------------------------------------------------------------
 
 class Interp:
-    def __init__(self, variables: dict, functions: dict, budget: Budget, in_function: bool = False,
-                 allow_functions: bool = True):
+    def __init__(self, variables, functions: dict, budget: Budget, in_function: bool = False,
+                 allow_functions: bool = True, choices=None):
         self.vars = variables
         self.funcs = functions if allow_functions else {}
         self.budget = budget
@@ -286,11 +288,31 @@ class Interp:
         self.spelling: dict[str, str] = {}
         self.touched: set[str] = set()
         self.defined: dict[str, FunctionDef] = {}
+        # the names that hold a Choice: handed over by whoever made this (a copy of a small set), else read
+        self.choices: set[str] = (set(choices) if choices is not None
+                                  else {k for k, v in variables.items() if isinstance(v, Choice)})
 
     # -- values
     def evaluate(self, expression: str):
         self.budget.step()
-        return PlagEval.evaluate(expression, self.vars)
+        return PlagInterpChoice.evaluate(expression, self.vars, self.choices)
+
+    def assign(self, key: str, value) -> None:
+        """Put a value in the variables (never into `touched`: the caller decides what the statement wrote)."""
+        if value is UNKNOWN or value is None:
+            self.vars.pop(key, None)
+            self.choices.discard(key)
+            return
+        self.vars[key] = value
+        if isinstance(value, Choice):
+            self.choices.add(key)
+        else:
+            self.choices.discard(key)
+
+    def fork(self) -> "Interp":
+        """A copy to run one of several possible paths in."""
+        return Interp(Overlay(self.vars), self.funcs, self.budget, self.in_function, self.allow_functions,
+                      choices=self.choices)
 
     def value_of(self, expression: str):
         """The value of the right side of an assignment, a return, a condition: a hashtable literal, a call of a
@@ -367,11 +389,11 @@ class Interp:
             return UNKNOWN
         self.budget.enter()
         try:
-            local = Interp(dict(self.vars), self.funcs, self.budget, in_function=True)
+            local = Interp(Overlay(self.vars), self.funcs, self.budget, in_function=True, choices=self.choices)
             for param in function.params:
-                local.vars[param] = UNKNOWN                  # an unbound parameter is $null, and hides the caller's
+                local.assign(param, UNKNOWN)                 # an unbound parameter is $null, and hides the caller's
             for param, arg in zip(function.params, args, strict=False):
-                local.vars[param] = arg
+                local.assign(param, arg)
             returned = UNKNOWN
             try:
                 local.execute_block(function.body)
@@ -395,14 +417,11 @@ class Interp:
         key = _name(token)
         self.touched.add(key)
         self.spelling.setdefault(key, _spell(token))
-        if value is UNKNOWN or value is None:
-            self.vars.pop(key, None)
-        else:
-            self.vars[key] = value
+        self.assign(key, value)
 
     def forget(self, key: str) -> None:
         self.touched.add(key)
-        self.vars.pop(key, None)
+        self.assign(key, UNKNOWN)
 
     def scan_writes(self, statement: str, key: str | None) -> tuple[int, set]:
         """(how many times the statement writes `key`, the other variables it writes). A statement that runs code
@@ -432,7 +451,8 @@ class Interp:
         construct = _CONSTRUCT_RE.match(statement)
         if construct:
             handler = {"foreach": self.do_foreach, "for": self.do_for, "while": self.do_while, "do": self.do_do,
-                       "if": self.do_if, "function": self.do_function}.get(construct.group(0).lower())
+                       "if": self.do_if, "function": self.do_function, "switch": self.do_switch,
+                       "try": self.do_try}.get(construct.group(0).lower())
             if handler is None:
                 raise Unsupported(f"a {construct.group(0).lower()} statement")
             handler(statement)
@@ -501,11 +521,11 @@ class Interp:
         value = self.value_of(expr)
         if op != "=" and value is not UNKNOWN:
             holder = "__rhs"
-            self.vars[holder] = value
+            self.assign(holder, value)
             try:
                 value = self.evaluate(f"${{{key}}} {op[0]} ${{{holder}}}")
             finally:
-                self.vars.pop(holder, None)
+                self.assign(holder, UNKNOWN)
         elif op != "=":
             value = UNKNOWN
         self.set(token, value)
@@ -540,10 +560,10 @@ class Interp:
         return False
 
     def condition(self, expression: str):
-        verdict = _truthy(self.evaluate(expression))
+        verdict = PlagInterpChoice.truth(self.evaluate(expression))
         if verdict is UNKNOWN:
             raise Unsupported("a condition it cannot read")
-        return bool(verdict)
+        return verdict
 
     def do_foreach(self, statement: str) -> None:
         masked = mask(statement)
@@ -553,7 +573,7 @@ class Interp:
         close = match(masked, statement.index("("))
         collection = self.value_of(statement[head.end():close])
         text, end = self.body(statement, masked, close + 1)
-        if collection is UNKNOWN or isinstance(collection, Hashtable):
+        if collection is UNKNOWN or isinstance(collection, (Hashtable, Choice)):
             raise Unsupported("a collection it cannot read")
         for item in (collection if isinstance(collection, list) else [collection]):
             self.budget.iterate()
@@ -632,10 +652,155 @@ class Interp:
 
     def do_if(self, statement: str) -> None:
         found, end = self.clauses(statement, mask(statement))
+        paths, decided = [], False
         for cond, text in found:
-            if cond is None or self.condition(cond):
-                self.execute_block(text)
+            verdict = True if cond is None else PlagInterpChoice.truth(self.evaluate(cond))
+            if verdict is False:
+                continue
+            paths.append(text)
+            if verdict is True:
+                decided = True
                 break
+        if not decided:
+            paths.append("")                    # no block runs
+        self.run_paths(paths)
+        self.rest(statement, end)
+
+    def run_paths(self, blocks: list, before=None, after: str = "", ends_on_break: bool = False) -> None:
+        """Run `blocks` (one block of text each) as the paths a condition may take. One path is simply run. With
+        several, each runs on a copy and the variables they end with are merged: one value where they agree, a
+        Choice where they differ, nothing where one of them leaves the variable unknown. `before` names what to
+        forget at the start of paths after the first (what a failed try block may have written); `after` is
+        run at the end of every path; `ends_on_break` is a switch, whose `break` ends the switch, not a loop."""
+        if len(blocks) == 1 and before is None:
+            try:
+                self.execute_block(blocks[0])
+            except (_Break, _Continue):
+                if not ends_on_break:
+                    raise
+            if after:
+                self.execute_block(after)
+            return
+        outcomes = []
+        for index, text in enumerate(blocks):
+            child = self.fork()
+            if before is not None and index:
+                for key in before(outcomes[0]):
+                    child.forget(key)
+            try:
+                try:
+                    child.execute_block(text)
+                except (_Break, _Continue):
+                    if not ends_on_break:
+                        raise
+                if after:
+                    child.execute_block(after)
+            except (_Break, _Continue, _Return):
+                raise Unsupported("a jump in one of several paths") from None
+            if child.defined:
+                raise Unsupported("a function defined on one of several paths")
+            outcomes.append(child)
+        for key in set().union(*(o.touched for o in outcomes)):
+            self.touched.add(key)
+            for o in outcomes:
+                if key in o.spelling:
+                    self.spelling.setdefault(key, o.spelling[key])
+                    break
+            self.assign(key, PlagInterpChoice.merge([o.vars.get(key, UNKNOWN) for o in outcomes]))
+
+    def do_switch(self, statement: str) -> None:
+        masked = mask(statement)
+        head = re.match(r"(?i)switch\s*\(", statement)
+        if not head:
+            raise Unsupported("a switch with options")
+        close = match(masked, head.end() - 1)
+        value = self.value_of(statement[head.end():close])
+        text, end = self.body(statement, masked, close + 1)
+        clauses, default = self.switch_clauses(text)
+        if value is UNKNOWN or isinstance(value, (list, Hashtable)):
+            raise Unsupported("a switch over a value it does not know")     # an array runs several clauses
+        paths = []
+        for candidate in PlagInterpChoice.alternatives(value):
+            body = next((b for literal, b in clauses if self.same_as(candidate, literal)),
+                        default if default is not None else "")
+            if body not in paths:
+                paths.append(body)
+        self.run_paths(paths, ends_on_break=True)       # the clauses are all different: one of them, or none, runs
+        self.rest(statement, end)
+
+    def same_as(self, value, literal) -> bool:
+        """Does a switch clause with this literal match `value` (the -eq of the evaluator, which ignores case)?
+        Only text and whole numbers are compared: `switch ($true) { 1 {...} }` does not match 1 on Windows
+        PowerShell 5.1 although `$true -eq 1` is true (oracle seed 7)."""
+        if isinstance(value, bool) or not isinstance(value, (str, int)) or isinstance(value, PlagEval.Char):
+            raise Unsupported("a switch value that is not text or a whole number")
+        holder = "__switch"
+        self.assign(holder, value)
+        try:
+            verdict = self.evaluate(f"${holder} -eq {literal}")
+        finally:
+            self.assign(holder, UNKNOWN)
+        if not isinstance(verdict, bool):
+            raise Unsupported("a clause it cannot compare")
+        return verdict
+
+    def switch_clauses(self, text: str) -> tuple[list, str | None]:
+        """The clauses of a switch body as [(literal, block text)] and the text of `default`, if there is one. Only
+        clauses whose condition is a string, a number or a bare word, and all different, are read."""
+        masked = mask(text)
+        clauses, default, seen, at = [], None, set(), 0
+        while at < len(text):
+            opener = masked.find("{", at)
+            if opener < 0:
+                if text[at:].strip():
+                    raise Unsupported("something after the last clause")
+                break
+            condition = text[at:opener].strip()
+            close = match(masked, opener)
+            body = text[opener + 1:close]
+            at = close + 1
+            if condition.lower() == "default":
+                if default is not None:
+                    raise Unsupported("two defaults")
+                default = body
+                continue
+            if _SIMPLE_LITERAL_RE.fullmatch(condition) or _INT_RE.fullmatch(condition):
+                literal = condition
+            elif re.fullmatch(r"[A-Za-z_]\w*", condition):
+                literal = "'" + condition + "'"
+            else:
+                raise Unsupported("a clause that is not a plain value")
+            key = (re.sub(r"^['\"]|['\"]$", "", condition) if literal is condition else condition).lower()
+            if key in seen:
+                raise Unsupported("two clauses with one value")
+            seen.add(key)
+            clauses.append((literal, body))
+        if not clauses and default is None:
+            raise Unsupported("a switch without clauses")
+        return clauses, default
+
+    def do_try(self, statement: str) -> None:
+        masked = mask(statement)
+        text, end = self.body(statement, masked, 3)
+        catches, final = [], ""
+        while True:
+            more = re.match(r"\s*(?i:(catch|finally))\b[^{]*", statement[end:])
+            if not more:
+                break
+            body, end2 = self.body(statement, masked, end + more.end())
+            end = end2
+            if more.group(1).lower() == "catch":
+                catches.append(body)
+            elif final:
+                raise Unsupported("two finally blocks")
+            else:
+                final = body
+        if not catches:
+            raise Unsupported("a try without a catch")
+        # The try block runs to its end or stops at the statement that fails, and then a catch block runs: what
+        # the try block wrote is, in the second case, whatever it had written by then, so a catch block does not
+        # read it and the variable it wrote is known afterwards only when the catch block writes it too.
+        self.run_paths([text, *catches], before=lambda first: first.touched, after=final)
         self.rest(statement, end)
 
     def do_function(self, statement: str) -> None:
@@ -703,7 +868,8 @@ def run(statement: str, state) -> bool:
         _forget_definitions(statement, state)
         return False
     allow = not state.no_functions
-    interp = Interp(dict(state), dict(state.functions) if allow else {}, budget, allow_functions=allow)
+    interp = Interp(Overlay(state), dict(state.functions) if allow else {}, budget, allow_functions=allow,
+                    choices=state.choice_names)
     started = time.monotonic()
     try:
         with PlagEval.work_scope(WORK_CHARS, WORK_GROWTH):
@@ -741,7 +907,8 @@ def value_in(state, expression: str):
     budget = _budget(state)
     if budget is None:
         return UNKNOWN
-    interp = Interp(dict(state), dict(state.functions), budget, allow_functions=not state.no_functions)
+    interp = Interp(Overlay(state), dict(state.functions), budget, allow_functions=not state.no_functions,
+                    choices=state.choice_names)
     started = time.monotonic()
     try:
         with PlagEval.work_scope(WORK_CHARS, WORK_GROWTH):

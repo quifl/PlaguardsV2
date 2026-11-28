@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import PlagBinding, PlagEval, PlagScan
+from . import PlagBinding, PlagEval, PlagInterpChoice, PlagScan
 from .PlagEval import UNKNOWN, evaluate, expand_double_quoted
 
 MAX_STATEMENTS = 5000
@@ -34,6 +34,8 @@ _ARRAY_REVERSE_RE = re.compile(
 class TraceResult:
     variables: dict = field(default_factory=dict)
     revealed_strings: list = field(default_factory=list)
+    # Variables that hold one of several strings (a condition the script does not decide picks one): the strings.
+    alternatives: dict = field(default_factory=dict)
 
 
 def split_statements(text: str) -> list[str]:
@@ -157,7 +159,16 @@ def trace(text: str, initial: dict | None = None, effects: dict | None = None) -
         display.get(k, k): v for k, v in variables.items()
         if isinstance(v, str) and v.strip()
     }
+    for k, v in variables.items():
+        if isinstance(v, PlagEval.Choice) and all(isinstance(a, str) and a.strip() for a in v):
+            result.alternatives[display.get(k, k)] = [str(a) for a in v]
     return result
+
+
+def conditional_text(result: TraceResult) -> str:
+    """The alternatives of a trace as `name = value` lines, for the indicator scan: what only a condition the
+    script does not decide would pick."""
+    return "\n".join(f"{name} = {value}" for name, values in result.alternatives.items() for value in values)
 
 
 _DQ_BODY_RE = re.compile(r'"((?:[^"`]|`.)*)"')
@@ -251,6 +262,7 @@ class State(dict):
         self.interpreted: set = set()
         self.clock: list = PlagEval.interp_clock() or [0.0]
         self.no_functions = False
+        self.choice_names: set = set()          # the names that hold a Choice (PlagInterpChoice reads these)
         # A name some statement writes in the script or global scope (`$script:x = ...`) may change wherever a
         # function runs, so its value is never kept.
         self.outer = frozenset(getattr(analysis, "outer", ()))
@@ -265,6 +277,10 @@ class State(dict):
             return
         super().__setitem__(name, value)
         self.interpreted.discard(name)
+        if isinstance(value, PlagEval.Choice):
+            self.choice_names.add(name)
+        else:
+            self.choice_names.discard(name)
         if self.analysis.steady(name, isinstance(value, str)):
             self._steady[name] = value
         else:
@@ -280,11 +296,13 @@ class State(dict):
         self.display.pop(name, None)
         self._steady.pop(name, None)
         self.interpreted.discard(name)
+        self.choice_names.discard(name)
 
     def clear(self) -> None:
         super().clear()
         self._steady.clear()
         self.interpreted.clear()
+        self.choice_names.clear()
         self.functions.clear()
 
 
@@ -392,13 +410,14 @@ def _walk_extended(text: str, initial, effects):
         via_interpreter = False
         if key is not None and own == 1 and not others and not (opaque or writes.wild):
             if head:
-                value = evaluate(head.group("expr"), state)
+                value = PlagInterpChoice.evaluate(head.group("expr"), state, state.choice_names)
                 if value is UNKNOWN:
                     # A hashtable literal, or a call of a function the script defined.
                     value = PlagInterpPs.value_in(state, head.group("expr"))
                     via_interpreter = value is not UNKNOWN
             elif compound:
-                value = evaluate(f"${{{key}}} {compound.group('op')} ({compound.group('expr')})", state)
+                value = PlagInterpChoice.evaluate(f"${{{key}}} {compound.group('op')} ({compound.group('expr')})", state,
+                                                  state.choice_names)
             else:
                 current = state.get(key)
                 if isinstance(current, int) and not isinstance(current, bool):

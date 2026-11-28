@@ -181,6 +181,9 @@ class Finding:
     how: str = ""
     # What the script uses it for ("download source", "persistence key"), "" when the text does not show it.
     role: str = ""
+    # One of several values a variable may hold (a condition the script does not decide picks one): the value
+    # appears only as such an alternative, never written out or resolved to the only value.
+    conditional: bool = False
 
 
 def refang(text: str) -> str:
@@ -990,6 +993,7 @@ def merge(groups: list[list[Finding]]) -> list[Finding]:
                 continue
             # The same value in another layer: what is known about it adds up.
             seen.occurrences += f.occurrences
+            seen.conditional = seen.conditional and f.conditional
             seen.sources += [s for s in f.sources if s not in seen.sources]
             seen.mitre += [t for t in f.mitre if t not in seen.mitre]
             if _CONFIDENCE_RANK.get(f.confidence, 1) > _CONFIDENCE_RANK.get(seen.confidence, 1):

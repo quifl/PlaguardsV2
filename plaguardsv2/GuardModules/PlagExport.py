@@ -51,7 +51,7 @@ def _exportable(analysis: dict, confidences=("high", "medium", "low")) -> list:
 # ---- the canonical JSON ----------------------------------------------------------------------------
 
 def _finding_record(finding) -> dict:
-    keys = ("type", "value", "severity", "confidence", "partial", "role", "line", "occurrences", "sources", "how",
+    keys = ("type", "value", "severity", "confidence", "partial", "conditional", "role", "line", "occurrences", "sources", "how",
             "layer", "mitre", "description", "context", "defanged", "triage_status", "triage_note", "triage_by",
             "triage_at", "intel")
     return {key: _get(finding, key) for key in keys}
@@ -193,6 +193,7 @@ def stix(analysis: dict) -> dict:
             "name": f"{TYPE_LABEL.get(kind, kind)}: {value}"[:250],
             "description": (f"Found by static analysis of {name}"
                             + (f"; used as a {_get(finding, 'role')}" if _get(finding, "role") else "")
+                            + ("; one of several values the script may use" if _get(finding, "conditional") else "")
                             + ". A value found in a script is a lead, not a verdict about the value."),
             "indicator_types": ["unknown"], "pattern": pattern, "pattern_type": "stix", "pattern_version": "2.1",
             "valid_from": when, "confidence": _CONFIDENCE.get(_get(finding, "confidence") or "medium", 50),
@@ -253,6 +254,7 @@ def misp(analysis: dict) -> dict:
             value = f"{host.strip('[]')}|{port}"
         comment = "analysed sample" if kind == "sample_hash" else "; ".join(part for part in (
             _get(finding, "role"), f"confidence {_get(finding, 'confidence') or 'medium'}",
+            "conditional: one of several values the script may use" if _get(finding, "conditional") else "",
             f"layer {_get(finding, 'layer')}" if _get(finding, "layer") else "") if part)
         attributes.append({
             "uuid": str(uuid.uuid5(_NAMESPACE, f"misp:{seed}:{attribute_type}:{value}")), "type": attribute_type,

@@ -145,6 +145,14 @@ class Hashtable(dict):
         return super().get(self._key(key), default)
 
 
+class Choice(tuple):
+    """Several values a variable may hold, because a condition the script does not decide picks one of them
+    (`if (...) { $p = '/a' } else { $p = '/b' }`). Two to eight different scalars, in the order they were met. Only
+    the bounded interpreter makes one, and only PlagInterpChoice reads one: everything else treats it as a value
+    it cannot use."""
+    __slots__ = ()
+
+
 _CODECS = {
     "utf8": "utf-8", "ascii": "ascii", "unicode": "utf-16-le",
     "utf32": "utf-32-le", "utf7": "utf-7", "bigendianunicode": "utf-16-be",

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from typing import NamedTuple
 
 from .PlagEval import (
@@ -1190,11 +1191,17 @@ class Parser:
 
 # ---- entry points ------------------------------------------------------------------------------------
 
+@lru_cache(maxsize=2048)
+def _short_tokens(expression: str):
+    return tokenize(expression)
+
+
 def evaluate(expression: str, variables: dict, nesting: int = 0):
     """The value of one expression, or UNKNOWN. Every token has to be read."""
     if nesting > MAX_NESTING:
         return UNKNOWN
-    tokens = tokenize(expression)
+    # A loop asks for the same few short expressions again and again: the tokens are kept (the parser only reads them).
+    tokens = _short_tokens(expression) if len(expression) <= 400 else tokenize(expression)
     if tokens is None:
         return UNKNOWN
     try:

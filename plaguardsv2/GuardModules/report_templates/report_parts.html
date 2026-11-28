@@ -58,7 +58,7 @@
     <td>{{ f.n }}</td>
     <td class="c-{{ f.severity }}">{{ f.severity_label }}</td>
     <td>{{ f.type_label }}</td>
-    <td class="mono">{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</td>
+    <td class="mono">{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}{% if f.conditional %}<span class="sub">conditional: one of several values</span>{% endif %}</td>
     <td class="c-{{ f.intel_summary.verdict }}">
       {{ f.intel_summary.text }}
       {% if f.intel_summary.note and f.intel_summary.verdict != "not_applicable" %}<span class="sub">{{ f.intel_summary.note }}</span>{% endif %}
