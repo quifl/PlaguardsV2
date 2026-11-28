@@ -17,6 +17,9 @@ from . import PlagConfig, PlagScope, PlagStore
 from .PlagProviders import REGISTRY
 
 CACHEABLE_VERDICTS = {"malicious", "suspicious", "clean", "unknown"}
+# Findings asked about as another type. The analysed file and a payload decoded from it are files, known to a
+# provider by their SHA-256: only the hash is sent, never the bytes.
+LOOKUP_AS = {"sample_hash": "hash_sha256", "payload_hash": "hash_sha256"}
 STRIPPED_NOTE = "looked up without its query string and credentials"
 BUDGET_NOTE = "not checked: the lookup budget of this analysis was reached"
 RATE_NOTE = "not checked: the provider's rate limit was reached"
@@ -54,20 +57,21 @@ def enrich(findings: list, conn: sqlite3.Connection | None, use_cache: bool = Tr
             f.intel["scope"] = {"verdict": "not_applicable", "detail": skip}
             continue
 
-        value = PlagScope.outgoing(f.type, f.value, policy)
+        kind = LOOKUP_AS.get(f.type, f.type)
+        value = PlagScope.outgoing(kind, f.value, policy)
         if value != f.value:
             f.intel["scope"] = {"verdict": "info", "detail": STRIPPED_NOTE}
 
         for provider_id, module in REGISTRY.items():
-            if f.type not in module.SUPPORTS:
+            if kind not in module.SUPPORTS:
                 continue
             hit = None
             if use_cache and conn is not None:
-                hit = PlagStore.cache_get(conn, provider_id, f.type, value)
+                hit = PlagStore.cache_get(conn, provider_id, kind, value)
             if hit is not None:
                 f.intel[provider_id] = hit
             else:
-                pending.setdefault(provider_id, []).append((f, value))
+                pending.setdefault(provider_id, []).append((f, kind, value))
 
     # One worker per provider: each provider still sees one request at a time, so its
     # rate limit is spent exactly as before, while different providers answer in parallel.
@@ -80,13 +84,13 @@ def enrich(findings: list, conn: sqlite3.Connection | None, use_cache: bool = Tr
             for provider_id, (results, sent) in answered:
                 if sent_out is not None and sent:
                     sent_out[provider_id] = sent_out.get(provider_id, 0) + sent
-                for f, value, result in results:
+                for f, kind, value, result in results:
                     if result.get("verdict") in CACHEABLE_VERDICTS:
                         result.setdefault("checked_at", time.time())
                     f.intel[provider_id] = result
                     if (use_cache and conn is not None
                             and result.get("verdict") in CACHEABLE_VERDICTS):
-                        PlagStore.cache_set(conn, provider_id, f.type, value,
+                        PlagStore.cache_set(conn, provider_id, kind, value,
                                             result.get("verdict", "unknown"), result.get("detail", ""))
 
     # Same key order as a sequential run, so JSON output and the CLI listing stay stable.
@@ -113,15 +117,15 @@ def unchecked(findings: list) -> int:
 
 def _lookup_all(provider_id: str, wanted: list, api_key, deadline: float | None = None,
                 cap: int | None = None) -> tuple[list, int]:
-    """Every (finding, value) of one provider, one request at a time, the most telling first. Two findings
-    that go out as the same value (two URLs that differ in their query string) are one request. Returns
-    the answers and how many values were sent."""
+    """Every (finding, type asked as, value) of one provider, one request at a time, the most telling first.
+    Two findings that go out as the same value (two URLs that differ in their query string, a sample that is
+    also a hash in the text) are one request. Returns the answers and how many values were sent."""
     module = REGISTRY[provider_id]
     limiter = getattr(module, "_limiter", None) if api_key else None
     results, asked = [], {}
     sent, rate_hits, stopped = 0, 0, ""
-    for f, value in sorted(wanted, key=lambda item: priority(item[0])):
-        key = (f.type, value)
+    for f, kind, value in sorted(wanted, key=lambda item: priority(item[0])):
+        key = (kind, value)
         if key not in asked:
             if not stopped and cap is not None and sent >= cap:
                 stopped = BUDGET_NOTE
@@ -130,10 +134,10 @@ def _lookup_all(provider_id: str, wanted: list, api_key, deadline: float | None 
                 if time.monotonic() + wait > deadline:
                     stopped = BUDGET_NOTE
             if stopped:
-                results.append((f, value, {"verdict": "not_checked", "detail": stopped}))
+                results.append((f, kind, value, {"verdict": "not_checked", "detail": stopped}))
                 continue
             try:
-                answer = module.lookup(f.type, value, api_key)
+                answer = module.lookup(kind, value, api_key)
             except Exception:
                 # A response shape the parser did not expect must cost one row, not the analysis.
                 answer = {"verdict": "error", "detail": "unexpected response from the provider; could not be read"}
@@ -145,5 +149,5 @@ def _lookup_all(provider_id: str, wanted: list, api_key, deadline: float | None 
             rate_hits = rate_hits + 1 if "rate limit" in str(answer.get("detail", "")).lower() else 0
             if rate_hits >= 2:
                 stopped = RATE_NOTE
-        results.append((f, value, dict(asked[key])))
+        results.append((f, kind, value, dict(asked[key])))
     return results, sent

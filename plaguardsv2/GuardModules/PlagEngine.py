@@ -25,6 +25,7 @@ from . import (
     PlagIngredients,
     PlagJobs,
     PlagLayered,
+    PlagPayloads,
     PlagRouter,
     PlagStore,
     PlagTrace,
@@ -416,7 +417,9 @@ def run_analysis(
     # Statically resolve variable values so IOCs assembled at runtime
     # (concatenation, base64, -join/-split/-replace) become visible.
     found = extract(deob, layered, deadline)
-    findings = found.findings
+    # The file's own hash and the hashes of files decoded from it (T4): looked up like any file hash.
+    evidence = dict(evidence) if evidence else PlagEvidence.of_text(text)
+    findings = PlagPayloads.combine(found.findings, evidence, deob, layered, found.variables)
 
     pass_log = list(deob.pass_log)
     if found.variables:
@@ -467,7 +470,6 @@ def run_analysis(
         geo = outcome.geo
         enrich_status = outcome.status
 
-    evidence = dict(evidence) if evidence else PlagEvidence.of_text(text)
     evidence.update(tool_version=__version__, rules_version=RULES_VERSION,
                     intel_mode=PlagEnrich.mode(conn, skip_intel, deferred))
 

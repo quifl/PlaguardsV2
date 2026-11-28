@@ -5,6 +5,7 @@ bare code."""
 TECHNIQUE_NAMES = {
     "T1016": "System Network Configuration Discovery",
     "T1027": "Obfuscated Files or Information",
+    "T1027.009": "Obfuscated Files or Information: Embedded Payloads",
     "T1053.005": "Scheduled Task/Job: Scheduled Task",
     "T1059.001": "Command and Scripting Interpreter: PowerShell",
     "T1071": "Application Layer Protocol",

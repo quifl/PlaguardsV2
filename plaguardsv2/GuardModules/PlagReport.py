@@ -72,6 +72,8 @@ TYPE_LABEL = {
     "url_template": "URL template",
     "named_pipe": "Named pipe",
     "cve": "CVE",
+    "sample_hash": "Sample SHA-256",
+    "payload_hash": "Payload SHA-256",
 }
 
 _env = Environment(
