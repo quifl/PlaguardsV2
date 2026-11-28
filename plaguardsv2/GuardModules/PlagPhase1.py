@@ -8,8 +8,8 @@ substitution visible in one place.
 """
 from __future__ import annotations
 
-from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagJsLayer, PlagLiteralPasses, PlagPropagate, PlagPsChars,
-               PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
+from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagInterpPass, PlagJsLayer, PlagLiteralPasses, PlagPropagate,
+               PlagPsChars, PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
 from .PlagArtifact import Lang
 from .PlagPassApi import Registry
 
@@ -58,7 +58,9 @@ def build_registry() -> Registry:
             replaced.append(p)
         else:
             ps_chain.append(p)
-    ps_chain += [PlagPsHandoff.here_pass(), iex]
+    # What a loop, a function or a table built is written where the script reads it, then the handoffs read the
+    # code a variable held (`iex $s`).
+    ps_chain += [*PlagInterpPass.passes(), PlagPsHandoff.here_pass(), iex]
 
     # The batch parser finds every handoff itself, with each command's bounds.
     parse, batch_handoff = PlagCmdParse.passes()

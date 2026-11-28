@@ -29,6 +29,10 @@ _MULTI_RE = re.compile(r"(?m)^\s*((?:\$" + _SCOPES + r"\w+\s*,\s*)+\$" + _SCOPES
 _VAR_IN_RE = re.compile(r"\$" + _SCOPES + _NAME)
 _NAME_ALT = _NAME.replace("?P<n>", "?P<m>")
 _STEP_RE = re.compile(r"(?<![\w$])\$" + _SCOPES + _NAME + r"\s*(?:\+\+|--)|(?:\+\+|--)\s*\$" + _SCOPES + _NAME_ALT)
+# A write in the script or global scope: `$script:x = `, `$global:x += `, `$script:x[0] = `, `$global:n++`.
+_OUTER_WRITE_RE = re.compile(
+    r"(?<![\w$.])\$(?:script|global):" + _NAME + r"(?:\s*\[[^\]\n]*\]|\s*\.\s*\w+)*\s*(?:[+\-*/%]?=(?![=~])|\+\+|--)"
+    r"|(?:\+\+|--)\s*\$(?:script|global):" + _NAME_ALT, re.IGNORECASE)
 _FOREACH_RE = re.compile(r"\bforeach\s*\(\s*\$" + _SCOPES + _NAME + r"\s+in\b", re.IGNORECASE)
 _PARAM_RE = re.compile(r"\b(?:param|function\s+[\w:.-]+|filter\s+[\w:.-]+)\s*\(", re.IGNORECASE)
 _REF_RE = re.compile(r"\[ref\]\s*\$" + _SCOPES + _NAME, re.IGNORECASE)
@@ -183,6 +187,7 @@ class Writes:
     child_text: bool = False                        # a layer or child token is in this statement
     unnumbered: bool = False                        # ... one that has no id yet
     block: bool = False                             # has a brace block in its code: it may run later, or again
+    outer: set = field(default_factory=set)         # names written in the script or global scope (`$script:x = ...`)
 
     @property
     def names(self) -> set:
@@ -220,6 +225,10 @@ def writes_in(statement: str) -> Writes:
     if "++" in code or "--" in code:
         for m in _STEP_RE.finditer(code):
             w.sites.append((normalize(m.group("n") or m.group("m")), m.start(), "step"))
+    if "script:" in low or "global:" in low:
+        # A function that writes `$script:x` changes it for whoever called it: the name is not tracked.
+        for m in _OUTER_WRITE_RE.finditer(code):
+            w.outer.add(normalize(m.group("n") or m.group("m")))
     if "foreach" in low:
         for m in _FOREACH_RE.finditer(code):
             name = normalize(m.group("n"))
@@ -298,6 +307,10 @@ class Analysis:
     opaque: list = field(default_factory=list)      # (start, end) of the statements that run code they do not show
     heads: set = field(default_factory=set)         # where each top-level statement starts
     called: set = field(default_factory=set)        # names an in-place method is called on (.Add, .Reverse, ...)
+    outer: set = field(default_factory=set)         # names written in the script or global scope somewhere
+    # Some statement changes an object in place through a name that was bound (a parameter, a loop variable): the
+    # object may be one another name holds, so no array or table is believed in this artifact.
+    alias_writes: bool = False
 
     def stable(self, name: str, text_value: bool = True) -> bool:
         """Exactly one write, at the head of a top-level statement, and the name is never bound. An in-place
@@ -367,6 +380,9 @@ def _analyze(text: str, limit: int, _resolver) -> Analysis:
         lead = len(statement) - len(statement.lstrip())
         result.heads.add(start + lead)
         result.wild = result.wild or w.wild
+        result.outer |= w.outer
+        if w.bound and any(kind in ("mutate", "call", "ref") and name in w.bound for name, _at, kind in w.sites):
+            result.alias_writes = True
         extra, opaque = resolve(w)
         if opaque:
             result.opaque.append((start + lead, end))

@@ -233,6 +233,7 @@ _STEP_STATEMENT_RE = re.compile(
     r"^\s*(?:(?P<pre>\+\+|--)\s*\$(?:\{(?P<b1>[^}]*)\}|(?P<p1>[A-Za-z_][A-Za-z0-9_]*))"
     r"|\$(?:\{(?P<b2>[^}]*)\}|(?P<p2>[A-Za-z_][A-Za-z0-9_]*))\s*(?P<post>\+\+|--))\s*$")
 _INT_MIN, _INT_MAX = -(1 << 31), (1 << 31) - 1
+_IN_PLACE_KINDS = frozenset({"mutate", "call", "ref"})
 
 
 class State(dict):
@@ -242,12 +243,28 @@ class State(dict):
         super().__init__()
         self.analysis = analysis
         self.display = dict(display or {})
+        # What the bounded interpreter (PlagInterpPs) keeps beside the variables: the functions the script has
+        # defined so far (lower-case name -> definition), the variables whose value it, not the plain walk, set,
+        # the seconds it has spent on this layer (shared with the other walks of the layer), and whether the
+        # script redefines commands by a route this reading does not follow (then no function is believed).
+        self.functions: dict = {}
+        self.interpreted: set = set()
+        self.clock: list = PlagEval.interp_clock() or [0.0]
+        self.no_functions = False
+        # A name some statement writes in the script or global scope (`$script:x = ...`) may change wherever a
+        # function runs, so its value is never kept.
+        self.outer = frozenset(getattr(analysis, "outer", ()))
+        self.alias_writes = bool(getattr(analysis, "alias_writes", False))
         self._steady: dict = {}             # kept as the state changes: asked for at every statement with a block
         for name, value in (initial or {}).items():
             self[name] = value
 
     def __setitem__(self, name, value):
+        if name in self.outer or (self.alias_writes and isinstance(value, (list, PlagEval.Hashtable))):
+            self.forget(name)
+            return
         super().__setitem__(name, value)
+        self.interpreted.discard(name)
         if self.analysis.steady(name, isinstance(value, str)):
             self._steady[name] = value
         else:
@@ -262,10 +279,13 @@ class State(dict):
         self.pop(name, None)
         self.display.pop(name, None)
         self._steady.pop(name, None)
+        self.interpreted.discard(name)
 
     def clear(self) -> None:
         super().clear()
         self._steady.clear()
+        self.interpreted.clear()
+        self.functions.clear()
 
 
 def _spelling(m, *groups):
@@ -276,10 +296,32 @@ def _spelling(m, *groups):
     return ""
 
 
+def _containers(value, depth: int = 3):
+    """`value` and the arrays and tables inside it."""
+    yield value
+    if depth:
+        for item in (value.values() if isinstance(value, PlagEval.Hashtable) else value):
+            if isinstance(item, (list, PlagEval.Hashtable)):
+                yield from _containers(item, depth - 1)
+
+
+def _holders(state, shared) -> set:
+    """The names whose value is `shared`, holds it inside an array or a table, or is something inside it: an
+    array or a table is one object however many names reach it, so a change in place changes them all."""
+    family = {id(x) for x in _containers(shared)}
+    return {name for name, held in state.items()
+            if isinstance(held, (list, PlagEval.Hashtable)) and any(id(x) in family for x in _containers(held))}
+
+
 def _walk_extended(text: str, initial, effects):
-    statements = scan_statements(text)
+    from . import PlagInterpPs
+
+    # An `else` on the next line, a `{` under its `foreach (...)` and the `while` of a `do` are part of the statement
+    # before, as PowerShell reads it.
+    statements = PlagInterpPs.merge_continuations(scan_statements(text))
     analysis = PlagBinding.analyze_text(text, MAX_STATEMENTS)
     state = State(analysis, {PlagBinding.normalize(k): v for k, v in (initial or {}).items()})
+    state.no_functions = PlagInterpPs.redefines_commands(text)
     for statement, separator in statements[:MAX_STATEMENTS]:
         if not statement:
             yield statement, None, None, state, separator
@@ -290,9 +332,17 @@ def _walk_extended(text: str, initial, effects):
             key = PlagBinding.normalize(rev.group("name"))
             current = state.get(key)
             if isinstance(current, list):
+                for alias in _holders(state, current) - {key}:
+                    state.forget(alias)             # the same array: reversed under its other names too
                 state[key] = list(reversed(current))
             elif isinstance(current, str):
                 state[key] = current[::-1]
+            yield statement, None, None, state, separator
+            continue
+
+        # A loop, an if or a function is read by the interpreter, which sets what the statement sets. When it cannot
+        # follow the statement it changes nothing, and the statement is forgotten as it always was, below.
+        if PlagInterpPs.is_construct(statement) and PlagInterpPs.run(statement, state):
             yield statement, None, None, state, separator
             continue
 
@@ -328,13 +378,25 @@ def _walk_extended(text: str, initial, effects):
             state.clear()
             state.display.clear()
         else:
+            for name, _at, kind in sites:
+                if kind in _IN_PLACE_KINDS:
+                    # An array or a table is one object however many names hold it: changing it in place
+                    # changes what every one of them holds.
+                    shared = state.get(name)
+                    if isinstance(shared, (list, PlagEval.Hashtable)):
+                        others = set(others) | _holders(state, shared)
             for other in others:
                 state.forget(other)
 
         value = UNKNOWN
+        via_interpreter = False
         if key is not None and own == 1 and not others and not (opaque or writes.wild):
             if head:
                 value = evaluate(head.group("expr"), state)
+                if value is UNKNOWN:
+                    # A hashtable literal, or a call of a function the script defined.
+                    value = PlagInterpPs.value_in(state, head.group("expr"))
+                    via_interpreter = value is not UNKNOWN
             elif compound:
                 value = evaluate(f"${{{key}}} {compound.group('op')} ({compound.group('expr')})", state)
             else:
@@ -349,5 +411,8 @@ def _walk_extended(text: str, initial, effects):
             yield statement, None, None, state, separator
         else:
             state[key] = value
-            state.display[key] = spelling
+            if key in state:
+                state.display[key] = spelling
+                if via_interpreter:
+                    state.interpreted.add(key)
             yield statement, spelling, value, state, separator

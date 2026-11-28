@@ -24,6 +24,7 @@ from .PlagEval import (
     MAX_STRING_LEN,
     UNKNOWN,
     Char,
+    Hashtable,
     _cap,
     _convert_static,
     _dotnet_replacement,
@@ -751,6 +752,22 @@ def _decode(encoding: str, value):
         return UNKNOWN
 
 
+def _encode(encoding: str, value):
+    """`[Text.Encoding]::X.GetBytes(text)` as the list of byte values. A string, or a char array; text the encoding
+    would have to replace characters in (ASCII past 127, a lone surrogate) is not modelled."""
+    if isinstance(value, list) and value and all(isinstance(c, Char) for c in value):
+        value = "".join(value)
+    if not isinstance(value, str) or isinstance(value, Char) or len(value) > MAX_STRING_LEN:
+        return UNKNOWN
+    try:
+        if encoding == "ascii":
+            return list(value.encode("ascii"))
+        codec = _ENCODINGS.get(encoding)
+        return list(value.encode(codec)) if codec else UNKNOWN
+    except (UnicodeEncodeError, ValueError):
+        return UNKNOWN
+
+
 def static_call(type_name: str, member: str, args: list):
     if any(a is UNKNOWN for a in args):
         return UNKNOWN
@@ -766,9 +783,22 @@ def static_call(type_name: str, member: str, args: list):
         chars = args[0] if len(args) == 1 and isinstance(args[0], list) else None
         if member == "new" and chars and all(isinstance(c, Char) for c in chars):
             return _cap("".join(chars))                 # [string]::new([char[]](...))
+        if member == "concat" and len(args) == 1 and isinstance(args[0], list):
+            args = args[0]                              # one array is the list of pieces: Concat(object[])
         if member == "concat" and args and not any(isinstance(a, list) for a in args):
             pieces = [to_text(a) for a in args]
             return UNKNOWN if any(p is UNKNOWN for p in pieces) else _cap("".join(pieces))
+        if member == "format" and len(args) >= 2 and isinstance(args[0], str):
+            rest = list(args[1:])
+            if len(rest) == 1 and isinstance(rest[0], list):
+                rest = list(rest[0])                    # one array is the argument list: Format(string, params object[])
+            if not any(isinstance(a, list) for a in rest):
+                return format_operator(args[0], rest)   # the same template language as -f
+        if member == "new" and len(args) == 2 and isinstance(args[0], str) and len(args[0]) == 1 and isinstance(args[1], int) \
+                and not isinstance(args[1], bool) and 0 <= args[1] <= MAX_STRING_LEN:
+            return args[0] * args[1]                    # [string]::new('a', 3), a character and a count
+        if member == "isnullorempty" and len(args) == 1 and isinstance(args[0], str):
+            return not args[0]
         return UNKNOWN
     if type_name in ("char", "system.char") and member == "convertfromutf32" and len(args) == 1:
         code = args[0]
@@ -933,13 +963,15 @@ class Parser:
             return UNKNOWN
         key = member.value.lower()
         if type_name in ("text.encoding", "system.text.encoding"):
-            if not (self.is_punct(".") and (self.peek(1) or Tok("", "")).kind == "name"
-                    and self.peek(1).value.lower() == "getstring"):
+            wanted = (self.peek(1) or Tok("", "")).value.lower() if self.is_punct(".") else ""
+            if wanted not in ("getstring", "getbytes") or (self.peek(1) or Tok("", "")).kind != "name":
                 return UNKNOWN
             self.next()
             self.next()
             args = self.arguments()
-            return _decode(key, args[0]) if args is not None and len(args) == 1 else UNKNOWN
+            if args is None or len(args) != 1:
+                return UNKNOWN
+            return _decode(key, args[0]) if wanted == "getstring" else _encode(key, args[0])
         args = self.arguments()
         return UNKNOWN if args is None else static_call(type_name, key, args)
 
@@ -1028,6 +1060,12 @@ class Parser:
 
     @staticmethod
     def property(value, name: str):
+        if isinstance(value, Hashtable):
+            # A key wins over a member of the .NET type with the same name (`@{ Count = 7 }.Count` is 7: measured
+            # on Windows PowerShell 5.1, also for Keys, Values and IsReadOnly).
+            if name in value:
+                return value[name]
+            return len(value) if name == "count" else UNKNOWN      # a key that is not there is $null
         if name == "length" and isinstance(value, (list, str)) and not isinstance(value, Char):
             return len(value)
         if name == "count" and isinstance(value, list):
@@ -1038,6 +1076,10 @@ class Parser:
 
     @staticmethod
     def index(value, index):
+        if isinstance(value, Hashtable):
+            if isinstance(index, (str, int)) and not isinstance(index, bool) and index in value:
+                return value[index]
+            return UNKNOWN              # a key that is not there is $null
         if not isinstance(value, (str, list)) or isinstance(value, Char) or index is UNKNOWN:
             return UNKNOWN
         picks = index if isinstance(index, list) else [index]

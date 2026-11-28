@@ -353,8 +353,37 @@ def _bound(text: str, family: _Family):
     return analysis.bound
 
 
+_ENTRY_RE = re.compile(r"\s*(?:[A-Za-z_]\w*|'[^']*'|-?\d+)\s*=\s*")
+
+
+def _table_entries(skel: str, lits, at: int):
+    """The literal values of the entries of the hashtable literal that starts at `at` (`@{ a = 'x'; b = 'y' }`),
+    as (start, end, value); an entry whose value is not one literal is left out. None when it has none."""
+    close = _close_of(skel, at + 1)
+    if close < 0:
+        return None
+    out, depth, begin = [], 0, at + 2
+    for k in range(at + 2, close + 1):
+        c = skel[k] if k < close else ";"
+        if c in _OPEN:
+            depth += 1
+        elif c in _CLOSE:
+            depth -= 1
+        elif depth == 0 and c in ";\r\n":
+            found = _ENTRY_RE.match(skel, begin, k)
+            if found:
+                end, value = lits.end(found.end()), lits.value(found.end())
+                if end is not None and value is not None and not skel[end:k].strip():
+                    out.append((found.end(), end, value))
+            begin = k + 1
+    return out or None
+
+
 def _assigned(skel: str, lits, at: int):
-    """The literals that are the whole right-hand side at `at`: one, or a comma list (an array); else None."""
+    """The literals that are the whole right-hand side at `at`: one, or a comma list (an array); else None.
+    A hashtable literal gives the literal values of its entries."""
+    if skel[at:at + 2] == "@{":
+        return _table_entries(skel, lits, at)
     out = []
     while True:
         end, value = lits.end(at), lits.value(at)

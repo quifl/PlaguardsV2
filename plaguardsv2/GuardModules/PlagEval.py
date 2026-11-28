@@ -50,6 +50,26 @@ GROWTH_MIN_VALUE = 1024         # a shorter value is not growth worth counting
 _WORK = contextvars.ContextVar("plaguards_eval_work", default=None)
 
 
+# Seconds the bounded interpreter (PlagInterpPs) has spent on the layer being read, over all of its rounds. A list
+# of one float, or None outside a layered run, where each use of the interpreter gets its whole allowance.
+_INTERP = contextvars.ContextVar("plaguards_interp_clock", default=None)
+
+
+def interp_clock():
+    return _INTERP.get()
+
+
+@contextlib.contextmanager
+def work_scope(chars: int, growth: int):
+    """Evaluate with a budget of its own, for the interpreter, which reads far more expression text than the
+    layer's size allows for and must not use up what the rest of the layer is owed."""
+    token = _WORK.set([chars, growth])
+    try:
+        yield
+    finally:
+        _WORK.reset(token)
+
+
 def budget_spent() -> bool:
     """Has the layer being read used up a budget: from here on evaluate() answers UNKNOWN."""
     work = _WORK.get()
@@ -60,9 +80,11 @@ def budget_spent() -> bool:
 def work_budget(size: int):
     """Scope the budgets for a layer of `size` characters."""
     token = _WORK.set([WORK_BASE + WORK_PER_CHAR * size, GROWTH_BASE + GROWTH_PER_CHAR * size])
+    clock = _INTERP.set([0.0])
     try:
         yield
     finally:
+        _INTERP.reset(clock)
         _WORK.reset(token)
 
 MAX_DEPTH = 40
@@ -95,6 +117,32 @@ class Char(str):
     `[int]`, so the extended evaluator (PlagEvalX) keeps it apart from a one-letter string. Only that
     evaluator makes one; the legacy pipeline never sees this type."""
     __slots__ = ()
+
+
+class Hashtable(dict):
+    """An `@{...}` value. Its string keys compare without regard to case, as PowerShell's do. Only a lookup is
+    modelled: the order a hashtable lists its keys in is not the order they were written in."""
+
+    @staticmethod
+    def _key(key):
+        return key.lower() if isinstance(key, str) else key
+
+    def __init__(self, items=()):
+        super().__init__()
+        for key, value in dict(items).items():
+            self[key] = value
+
+    def __setitem__(self, key, value):
+        super().__setitem__(self._key(key), value)
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._key(key))
+
+    def __contains__(self, key):
+        return super().__contains__(self._key(key))
+
+    def get(self, key, default=None):
+        return super().get(self._key(key), default)
 
 
 _CODECS = {
