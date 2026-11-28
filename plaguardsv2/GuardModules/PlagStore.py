@@ -105,11 +105,25 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at REAL
 );
 
+-- A finished render of a report (PDF), keyed by everything that goes into it. It goes with its analysis.
+CREATE TABLE IF NOT EXISTS report_cache (
+    key TEXT PRIMARY KEY,
+    analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'pdf',
+    created_at REAL NOT NULL,
+    content BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_report_cache_analysis ON report_cache (analysis_id);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
 );
 """
+
+# How many finished renders are kept, oldest dropped first. A report is a few hundred kilobytes to a few
+# megabytes; the cache is a convenience, not an archive.
+REPORT_CACHE_KEEP = 24
 
 
 EVIDENCE_COLUMNS = (
@@ -584,6 +598,22 @@ def set_analysis_note(conn: sqlite3.Connection, analysis_id: int, note: str, by:
         (note, by if note else "", (at if at is not None else time.time()) if note else None, analysis_id))
     conn.commit()
     return cursor.rowcount > 0
+
+
+def get_cached_report(conn: sqlite3.Connection, key: str) -> bytes | None:
+    row = conn.execute("SELECT content FROM report_cache WHERE key = ?", (key,)).fetchone()
+    return bytes(row["content"]) if row else None
+
+
+def put_cached_report(conn: sqlite3.Connection, key: str, analysis_id: int, content: bytes, kind: str = "pdf") -> None:
+    """Keep a finished render, and drop the oldest ones beyond REPORT_CACHE_KEEP."""
+    conn.execute(
+        "INSERT OR REPLACE INTO report_cache (key, analysis_id, kind, created_at, content) VALUES (?, ?, ?, ?, ?)",
+        (key, analysis_id, kind, time.time(), content))
+    conn.execute(
+        "DELETE FROM report_cache WHERE key NOT IN "
+        "(SELECT key FROM report_cache ORDER BY created_at DESC, rowid DESC LIMIT ?)", (REPORT_CACHE_KEEP,))
+    conn.commit()
 
 
 def cache_key(ioc_type: str, value: str) -> str:

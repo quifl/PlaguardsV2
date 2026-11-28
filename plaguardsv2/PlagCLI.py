@@ -38,7 +38,11 @@ def cli():
 @click.option("--triage", is_flag=True, help="Interactively mark each finding as threat/false-positive.")
 @click.option("--pdf", "pdf_path", type=click.Path(dir_okay=False), default=None, help="Write a PDF report to this path.")
 @click.option("--json", "json_path", type=click.Path(dir_okay=False), default=None, help="Write JSON results to this path.")
-@click.option("--redact-iocs", is_flag=True, help="Print indicator values black-on-black in the PDF (redacted copy).")
+@click.option("--redact-iocs", is_flag=True,
+              help="Replace every indicator value in the PDF with a token (a redacted copy). The key that maps the "
+                   "tokens back is written next to the PDF.")
+@click.option("--exact-text", is_flag=True,
+              help="Print the exact text of the input in the PDF's appendices, indicators as written and live.")
 @click.option("--db-path", type=click.Path(dir_okay=False), default=None, help="SQLite DB path (default: data/plaguardsv2.db).")
 @click.option("--pipeline", type=click.Choice(PlagEngine.PIPELINES), default=None,
               help=f"Deobfuscation pipeline (default: {PlagEngine.DEFAULT_PIPELINE}).")
@@ -54,7 +58,7 @@ def cli():
               help="Send each provider at most this many values (default: no limit).")
 @click.option("--emulation", is_flag=True, help="Opt-in emulation of extracted functions (not available yet).")
 @click.option("--explain", is_flag=True, help="Print the layer tree and the provenance JSON.")
-def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, db_path,
+def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, redact_iocs, exact_text, db_path,
             pipeline, legacy_pipeline, max_depth, time_budget, intel_budget, intel_max, emulation, explain):
     """Analyze PATH, or stdin when PATH is omitted or '-'. Provider keys come
     from the dashboard's Settings page, or from .env."""
@@ -128,11 +132,17 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
         analyst_name = PlagConfig.get_analyst_name(conn)
         pdf_bytes = PlagReport.render_pdf(
             stored or result, analyst_name=analyst_name, utc_offset=PlagConfig.get_utc_offset(conn),
-            redact_iocs=redact_iocs, conn=conn,
+            redact_iocs=redact_iocs, conn=conn, exact_text=exact_text,
         )
         with open(pdf_path, "wb") as fh:
             fh.write(pdf_bytes)
         click.echo(f"PDF report written to {pdf_path}")
+        if redact_iocs:
+            # The tokens mean nothing without it, and it must not travel with the report.
+            key_path = os.path.splitext(pdf_path)[0] + ".redaction-key.json"
+            with open(key_path, "w", encoding="utf-8") as fh:
+                json.dump({"tokens": PlagReport.redaction_key(stored or result)}, fh, indent=2, ensure_ascii=False)
+            click.echo(f"Redaction key written to {key_path}. Keep it apart from the report.")
 
     if conn is not None:
         conn.close()

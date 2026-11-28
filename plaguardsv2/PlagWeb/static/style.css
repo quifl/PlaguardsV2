@@ -213,6 +213,19 @@ textarea {
 
 .result-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
 .result-actions { display: flex; gap: 12px; margin-top: 6px; align-items: center; flex-wrap: wrap; }
+/* A menu of the exports that are not the report itself. */
+.menu { position: relative; }
+.menu > summary { list-style: none; cursor: pointer; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu-list {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 230px;
+  display: flex; flex-direction: column; padding: 6px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+}
+.menu-item { padding: 7px 10px; border-radius: 6px; color: var(--text); font-size: 13px; text-decoration: none; }
+.menu-item:hover { background: var(--panel-alt); }
+/* On a narrow screen the button sits at the left edge, so the list opens rightwards from it. */
+@media (max-width: 800px) { .menu-list { left: 0; right: auto; } }
 .form-stack { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
 
 /* Submit and its one option share a row so the button stays above the fold. */
@@ -497,13 +510,13 @@ body.drop-active { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .batch-note.is-active { color: var(--text); }
 
 /* Inline links */
-.content a:not(.btn):not(.docs-link):not(.file-btn):not(.toc-link):not(.toc-back) {
+.content a:not(.btn):not(.docs-link):not(.file-btn):not(.toc-link):not(.toc-back):not(.menu-item) {
   color: var(--accent);
   text-decoration: none;
   border-bottom: 1px solid rgba(200, 30, 74, 0.4);
   transition: border-color 0.15s ease, color 0.15s ease;
 }
-.content a:not(.btn):not(.docs-link):not(.file-btn):not(.toc-link):not(.toc-back):hover {
+.content a:not(.btn):not(.docs-link):not(.file-btn):not(.toc-link):not(.toc-back):not(.menu-item):hover {
   color: #e85f81;
   border-bottom-color: #e85f81;
 }

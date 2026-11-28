@@ -2,6 +2,7 @@
 GuardModules pipeline."""
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 
@@ -54,10 +55,11 @@ def _ids(values) -> list[int]:
 
 
 def _redact_argument() -> dict:
-    """The one query argument a report page hands on to its PDF. Nothing else from the query string
-    reaches url_for: an argument named like a route parameter (analysis_id) or like one of its own
-    (_method) raised a 500, and the rest was never meant to be chosen by whoever built the link."""
-    return {"redact": "1"} if request.args.get("redact") == "1" else {}
+    """The query arguments a report page hands on to its PDF: whether to redact the values, and whether the
+    appendices print the exact text. Nothing else from the query string reaches url_for: an argument named
+    like a route parameter (analysis_id) or like one of its own (_method) raised a 500, and the rest was never
+    meant to be chosen by whoever built the link."""
+    return {name: "1" for name in ("redact", "exact") if request.args.get(name) == "1"}
 
 
 def _failure_of(analysis: dict) -> str:
@@ -478,19 +480,13 @@ def create_app(db_path: str | None = None) -> Flask:
 
     def _render_report_response(analysis_id: int, disposition: str):
         conn = get_db()
-        data = PlagStore.get_analysis(conn, analysis_id)
-        if data is None:
-            return render_template("404.html"), 404
-        # ?redact=1 prints indicator values black-on-black.
+        # ?redact=1 replaces every indicator value by a token; ?exact=1 prints the appendices as written.
         redact_iocs = request.args.get("redact", "0") == "1"
-        analyst_name = PlagConfig.get_analyst_name(conn)
-        pdf_bytes = PlagReport.render_pdf(
-            data,
-            analyst_name=analyst_name,
-            utc_offset=PlagConfig.get_utc_offset(conn),
-            redact_iocs=redact_iocs,
-            conn=conn,
-        )
+        # Laid out once per analysis and set of options: asking again is served what was made.
+        pdf_bytes = PlagReport.cached_pdf(conn, analysis_id, redact_iocs=redact_iocs,
+                                          exact_text=request.args.get("exact", "0") == "1")
+        if pdf_bytes is None:
+            return render_template("404.html"), 404
         suffix = "-redacted" if redact_iocs else ""
         return Response(
             pdf_bytes,
@@ -522,6 +518,34 @@ def create_app(db_path: str | None = None) -> Flask:
     @app.route("/analysis/<int:analysis_id>/report/download")
     def download_report(analysis_id):
         return _render_report_response(analysis_id, "attachment")
+
+    @app.route("/analysis/<int:analysis_id>/report/html")
+    def html_report(analysis_id):
+        """The report as one self-contained HTML file, with the same options as the PDF."""
+        conn = get_db()
+        data = PlagStore.get_analysis(conn, analysis_id)
+        if data is None:
+            return render_template("404.html"), 404
+        redact_iocs = request.args.get("redact", "0") == "1"
+        page = PlagReport.render_html_export(
+            data, analyst_name=PlagConfig.get_analyst_name(conn), utc_offset=PlagConfig.get_utc_offset(conn),
+            redact_iocs=redact_iocs, conn=conn, exact_text=request.args.get("exact", "0") == "1")
+        suffix = "-redacted" if redact_iocs else ""
+        return Response(page, mimetype="text/html", headers={
+            "Content-Disposition": f'attachment; filename="plaguardsv2-report-{analysis_id}{suffix}.html"'})
+
+    @app.route("/analysis/<int:analysis_id>/report/redaction-key")
+    def redaction_key(analysis_id):
+        """Which value each token of a redacted report stands for. It is the analyst's to keep, apart from the
+        report it belongs to."""
+        data = PlagStore.get_analysis(get_db(), analysis_id)
+        if data is None:
+            return render_template("404.html"), 404
+        body = json.dumps({"analysis": analysis_id, "tokens": PlagReport.redaction_key(data)},
+                          indent=2, ensure_ascii=False)
+        return Response(body, mimetype="application/json", headers={
+            "Content-Disposition": f'attachment; filename="plaguardsv2-redaction-key-{analysis_id}.json"',
+            "Cache-Control": "no-store"})
 
     @app.route("/analysis/<int:analysis_id>/table.<fmt>")
     def download_table(analysis_id, fmt):

@@ -1,4 +1,4 @@
-{% from "report_parts.html" import attack_matrix, conclusion_box, method_box -%}
+{% from "report_parts.html" import appendix_cut, appendix_text_note, attack_matrix, conclusion_box, code_blocks, findings_table, glance_notes, method_box, rollup_tables -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -61,17 +61,6 @@
     white-space: pre-wrap;
   }
   .muted { color: #000000; }
-
-  /* Redacted indicator: printed black-on-black so the value is present in
-     the document but not readable at a glance. */
-  .redacted {
-    background-color: #000000;
-    color: #000000;
-    padding: 0 2px;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
-    white-space: pre-wrap;
-  }
 
   {#- Front matter rules are left out of the body render: every rule is matched
       against every element, and these can never match there. -#}
@@ -256,11 +245,14 @@
 
   /* code */
   .code {
-    background-color: #f6f8fb; border: 1px solid #d3dae4; padding: 9px 11px;
+    background-color: #f6f8fb; border-left: 1px solid #d3dae4; border-right: 1px solid #d3dae4; padding: 0 11px;
     font-family: Courier, monospace; font-size: 7.6pt; color: #000000;
     line-height: 1.35; white-space: pre-wrap;
     word-wrap: break-word; overflow-wrap: break-word;
   }
+  /* A listing is a stack of blocks, so only its first and last block close it with a rule. */
+  .code-first { border-top: 1px solid #d3dae4; padding-top: 9px; }
+  .code-last { border-bottom: 1px solid #d3dae4; padding-bottom: 9px; }
   /* Every table cell must be allowed to break a long token, otherwise a
      base64 blob or single-line script runs past the page edge. */
   table.grid td, table.detail td, table.meta td { word-wrap: break-word; overflow-wrap: break-word; }
@@ -277,11 +269,17 @@
   }
   .foot { margin-top: 16px; font-size: 7.6pt; color: #000000; text-align: center; }
   .pb { page-break-before: always; }
+  {% if web %}
+  /* Read in a browser: a column, not a sheet of paper. */
+  body { max-width: 980px; margin: 0 auto; padding: 24px 28px 60px 28px; }
+  /* A browser sizes the label column from its content; the fixed layout the PDF needs reads the first row, a header that spans both. */
+  table.detail, table.meta { table-layout: auto; }
+  {% endif %}
 </style>
 </head>
 <body>
 
-{% if part != "front" %}
+{% if part != "front" and not web %}
 <div id="footerContent">
   <table style="width:100%;border-collapse:collapse;">
     <tr>
@@ -434,29 +432,8 @@
 {% if not analysis.findings %}
 <p>No indicators or suspicious signatures were detected.</p>
 {% else %}
-<table class="grid">
-  <tr>
-    <th style="width:5%;">#</th>
-    <th style="width:10%;">Severity</th>
-    <th style="width:14%;">Type</th>
-    <th style="width:37%;">Value</th>
-    <th style="width:19%;">Threat intel</th>
-    <th style="width:15%;">Verdict</th>
-  </tr>
-  {% for f in analysis.findings %}
-  <tr>
-    <td>{{ f.n }}</td>
-    <td class="c-{{ f.severity }}">{{ f.severity_label }}</td>
-    <td>{{ f.type_label }}</td>
-    <td class="mono">{% if redact_iocs %}<span class="redacted">{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</span>{% else %}{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}{% endif %}</td>
-    <td class="c-{{ f.intel_summary.verdict }}">
-      {{ f.intel_summary.text }}
-      {% if f.intel_summary.note and f.intel_summary.verdict != "not_applicable" %}<span class="sub">{{ f.intel_summary.note }}</span>{% endif %}
-    </td>
-    <td class="c-{{ f.triage_status }}">{{ f.verdict_label }}</td>
-  </tr>
-  {% endfor %}
-</table>
+{{ findings_table(glance_rows) }}
+{{ glance_notes(glance_not_listed, rollups) }}
 {% endif %}
 
 <div class="note">
@@ -466,15 +443,15 @@
   Indicator values are defanged (<span class="mono">1[.]2[.]3[.]4</span>,
   <span class="mono">hxxp://</span>) so they cannot be clicked or resolved by accident.
   {% if redact_iocs %}
-  Indicator values are additionally <b>redacted</b> in this copy: they are printed
-  black-on-black, so they stay in the document but are not readable at a glance.
-  Select the text to reveal a value.
+  Indicator values are also <b>redacted</b> in this copy: each one is replaced by a token such as
+  <span class="mono">[REDACTED-URL-n]</span> wherever it appears, so the value is not in this document at all.
+  The key that maps the tokens back is not part of it.
   {% endif %}
 </div>
 
 {{ attack_matrix(attack_rows) }}
 
-{% if grouped_findings %}
+{% if grouped_findings or rollups %}
 <h2 class="pb">Finding details</h2>
 {% for group in grouped_findings %}
 {% if not loop.first %}<div class="group-gap">&nbsp;</div>{% endif %}
@@ -483,7 +460,7 @@
 <table class="detail">
   <tr class="head">
     <td colspan="2" class="mono"><span class="idx">#{{ f.n }}</span> &nbsp; {{ f.type_label }}:
-      {% if redact_iocs %}<span class="redacted">{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</span>{% else %}{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}{% endif %}</td>
+      {% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</td>
   </tr>
   <tr>
     <td class="dk">Severity</td>
@@ -558,6 +535,7 @@
 </table>
 {% endfor %}
 {% endfor %}
+{{ rollup_tables(rollups, rollup_omitted) }}
 {% endif %}
 
 <h2 class="pb">Deobfuscation</h2>
@@ -602,7 +580,7 @@ obfuscation techniques that were detected but could not be fully resolved automa
   {% for row in resolved_display %}
   <tr>
     <td class="mono">${{ row.name }}</td>
-    <td class="mono">{% if redact_iocs %}<span class="redacted">{% for part in row.value_parts %}{{ part }}<br/>{% endfor %}</span>{% else %}{% for part in row.value_parts %}{{ part }}<br/>{% endfor %}{% endif %}{% if row.decoded %}<span class="sub">decoded from {{ row.decoded_how }}:</span>{% if redact_iocs %}<span class="redacted">{% for part in row.decoded_parts %}{{ part }}<br/>{% endfor %}</span>{% else %}{% for part in row.decoded_parts %}{{ part }}<br/>{% endfor %}{% endif %}{% endif %}</td>
+    <td class="mono">{% for part in row.value_parts %}{{ part }}<br/>{% endfor %}{% if row.decoded %}<span class="sub">decoded from {{ row.decoded_how }}:</span>{% for part in row.decoded_parts %}{{ part }}<br/>{% endfor %}{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
@@ -640,12 +618,15 @@ is the submitted input; Appendix A shows every layer under its own header.</div>
 {{ method_box(method) }}
 
 <h2 class="pb">Appendix A: Deobfuscated script</h2>
+{{ appendix_text_note(exact_text, redact_iocs) }}
+{{ appendix_cut(appendix_truncated.get("deobfuscated")) }}
 <div class="subtitle">Transforms applied, the input's own line structure left intact.
 line up against Appendix B to see exactly what changed.</div>
-<div class="code">{% for line in deobfuscated_raw_lines %}{{ line.text }}<br/>{% endfor %}</div>
+{{ code_blocks(deobfuscated_raw_blocks) }}
 
 <h2>Appendix B: Original input</h2>
-<div class="code">{% for line in original_lines %}{{ line.text }}<br/>{% endfor %}</div>
+{{ appendix_cut(appendix_truncated.get("original")) }}
+{{ code_blocks(original_blocks) }}
 {% endif %}
 
 

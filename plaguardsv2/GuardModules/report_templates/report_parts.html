@@ -2,6 +2,83 @@
     one cannot drift apart. A macro sees nothing of the page it is called from, so each template hands it the
     data it prints (`s.attack_rows` in the combined report). -#}
 
+{% macro findings_table(rows) %}
+<table class="grid">
+  <tr>
+    <th style="width:5%;">#</th>
+    <th style="width:10%;">Severity</th>
+    <th style="width:14%;">Type</th>
+    <th style="width:37%;">Value</th>
+    <th style="width:19%;">Threat intel</th>
+    <th style="width:15%;">Verdict</th>
+  </tr>
+  {% for f in rows %}
+  <tr>
+    <td>{{ f.n }}</td>
+    <td class="c-{{ f.severity }}">{{ f.severity_label }}</td>
+    <td>{{ f.type_label }}</td>
+    <td class="mono">{% for part in f.display_value_parts %}{{ part }}{% if not loop.last %}<br/>{% endif %}{% endfor %}</td>
+    <td class="c-{{ f.intel_summary.verdict }}">
+      {{ f.intel_summary.text }}
+      {% if f.intel_summary.note and f.intel_summary.verdict != "not_applicable" %}<span class="sub">{{ f.intel_summary.note }}</span>{% endif %}
+    </td>
+    <td class="c-{{ f.triage_status }}">{{ f.verdict_label }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endmacro %}
+
+{% macro glance_notes(not_listed, rollups) %}
+{% if not_listed %}<p class="subtitle">{{ "{:,}".format(not_listed) }} more findings are not listed here: the most severe have a table under
+Finding details, and the rest are rows of the roll-up tables after them. All of them are in the export (spreadsheet or JSON).</p>{% endif %}
+{% endmacro %}
+
+{% macro rollup_tables(rollups, omitted) %}
+{% for roll in rollups %}
+<h3>{{ roll.title }}</h3>
+<div class="subtitle">Rows of one table: a detail table for each would run to hundreds of pages.
+{% if roll.more %}Showing the first {{ "{:,}".format(roll.shown) }} of {{ "{:,}".format(roll.count) }}, most severe first;
+{{ "{:,}".format(roll.more) }} more in the export (spreadsheet or JSON).{% endif %}</div>
+<table class="grid">
+  <tr>
+    <th style="width:6%;">#</th><th style="width:10%;">Severity</th><th style="width:44%;">Value</th>
+    <th style="width:22%;">Threat intel</th><th style="width:18%;">Verdict</th>
+  </tr>
+  {% for f in roll.rows %}
+  <tr>
+    <td>{{ f.n }}</td><td>{{ f.severity_label }}</td><td class="mono">{{ f.display_value_short }}</td>
+    <td>{{ f.intel_summary.text }}</td><td>{{ f.verdict_label }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endfor %}
+{% if omitted %}
+<p class="subtitle">{{ "{:,}".format(omitted.count) }} findings of {{ omitted.types }} further types are not printed. They are in the export.</p>
+{% endif %}
+{% endmacro %}
+
+{% macro code_blocks(blocks) %}
+{% for block in blocks %}<div class="code{% if loop.first %} code-first{% endif %}{% if loop.last %} code-last{% endif %}">{% for line in block %}{{ line.text }}<br/>{% endfor %}</div>{% endfor %}
+{% endmacro %}
+
+{% macro appendix_cut(cut) %}
+{% if cut %}
+<div class="note">This appendix is cut: showing the first {{ "{:,}".format(cut.shown) }} of {{ "{:,}".format(cut.total) }} rows.
+The full text is in the export (the canonical JSON or the layers archive).</div>
+{% endif %}
+{% endmacro %}
+
+{% macro appendix_text_note(exact_text, redact_iocs) %}
+{% if exact_text and redact_iocs %}
+<div class="note">Exact text of the input, except that every indicator value is replaced by its token.</div>
+{% elif exact_text %}
+<div class="note">Exact text of the input: indicator values in the appendices are as written and can be live, so do
+not open them on a machine you do not trust. Everything else in this report is defanged.</div>
+{% else %}
+<div class="subtitle">Indicator values in the appendices are defanged. The exact text is in the export.</div>
+{% endif %}
+{% endmacro %}
+
 {% macro conclusion_box(conclusion) %}
 {% if conclusion %}
 <h2>Analyst conclusion</h2>

@@ -6,8 +6,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 import logging
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,6 +17,7 @@ import pypdf
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from xhtml2pdf import pisa
 
+from .. import __version__
 from . import (
     PlagCharts,
     PlagConfig,
@@ -25,6 +28,7 @@ from . import (
     PlagGrep,
     PlagMethod,
     PlagMitre,
+    PlagRedact,
     PlagSanitize,
     PlagStore,
     PlagTriage,
@@ -91,6 +95,23 @@ _logo_data_uri_cache: str | None = None
 # 2000 px source tripled every PDF and cost the renderer a second per report.
 COVER_LOGO_PX = 1100
 
+# What a report costs is bounded (R4). An appendix prints at most APPENDIX_LINES rows. Only DETAIL_TABLES findings,
+# the most severe, get a table of their own, and a type with more than ROLLUP_THRESHOLD findings gets none: its
+# findings are rows of a roll-up table, of which ROLLUP_TABLES are printed with ROLLUP_ROWS rows each. What is
+# left out is in the export, and the report says so.
+APPENDIX_LINES = 1_500
+ROLLUP_THRESHOLD = 150
+DETAIL_TABLES = 150
+ROLLUP_ROWS = 300
+ROLLUP_TABLES = 6
+# A roll-up row is one line: a value longer than this is cut, and the whole value is in the export.
+ROLLUP_VALUE_CHARS = 60
+# Change it when a template or the layout of a report changes: a render made before is not served after.
+RENDER_VERSION = "r4-1"
+# A combined report is laid out at about a second and a half for each analysis in it. More than this and the request
+# would outlast a worker, so the rest are left out and the cover says how many.
+COMBINED_MAX_ANALYSES = 30
+
 
 def _logo_data_uri() -> str | None:
     global _logo_data_uri_cache
@@ -150,14 +171,56 @@ def _wrap_value(value: str, width: int = VALUE_WRAP_COLUMNS) -> list[str]:
 NOTE_WRAP_COLUMNS = 80
 
 
-def _prose_lines(text) -> list[str]:
+class _Text:
+    """What a report does to text before it prints it.
+
+    A redacted copy replaces every indicator value by its token (PlagRedact). Otherwise indicators are defanged,
+    so nothing in the report can be clicked or resolved by accident. Either way, control and invisible characters
+    are written out so a sample cannot act on the reader's screen. An appendix is the exact text of the input
+    only when asked for, and never with a value the redactor holds."""
+
+    def __init__(self, redactor=None, exact_text: bool = False):
+        self.redactor = redactor
+        self.exact_text = exact_text
+
+    def inline(self, value) -> str:
+        """For a table cell, a note, a log line."""
+        shown = str(value if value is not None else "")
+        if self.redactor is not None:
+            shown = self.redactor.apply(shown)
+        return PlagSanitize.visible(PlagGrep.defang_text(shown))
+
+    def context(self, value) -> str:
+        """For the snippet of script around a finding. In a redacted copy the partial word at each end of the
+        snippet is dropped first: a window of 40 characters cuts a neighbouring value in two as often as not."""
+        snippet = str(value if value is not None else "")
+        if self.redactor is not None:
+            snippet = PlagRedact.trim_edges(snippet)
+        return self.inline(snippet)
+
+    def plain(self, value) -> str:
+        """For prose the tool wrote itself: redacted where a value slipped in, but not defanged, so that a
+        dotted name in a description is not rewritten."""
+        shown = str(value if value is not None else "")
+        return PlagSanitize.visible(self.redactor.apply(shown) if self.redactor is not None else shown)
+
+    def appendix(self, value: str) -> str:
+        if self.redactor is not None:
+            value = self.redactor.apply(value)
+        return value if self.exact_text else PlagGrep.defang_text(value)
+
+
+_PLAIN = _Text()
+
+
+def _prose_lines(value, text: _Text = _PLAIN) -> list[str]:
     """Text an analyst wrote, as lines for a table cell: defanged like every other value, its own line breaks
     kept, and a word too long for the cell broken so that it cannot run past the border."""
-    text = str(text or "")
-    if not text.strip():
+    value = str(value or "")
+    if not value.strip():
         return []
     lines = []
-    for raw in PlagSanitize.visible(PlagGrep.defang_text(text)).split("\n"):
+    for raw in text.inline(value).split("\n"):
         words: list[str] = []
         for word in raw.split(" "):
             words.extend(_wrap_value(word, NOTE_WRAP_COLUMNS) if len(word) > NOTE_WRAP_COLUMNS else [word])
@@ -165,17 +228,18 @@ def _prose_lines(text) -> list[str]:
     return lines
 
 
-def _conclusion(analysis: dict, utc_offset: float) -> dict | None:
+def _conclusion(analysis: dict, utc_offset: float, text: _Text = _PLAIN) -> dict | None:
     """The analyst's conclusion about the whole analysis, as the report prints it, or None."""
-    lines = _prose_lines(analysis.get("note"))
+    lines = _prose_lines(analysis.get("note"), text)
     if not lines:
         return None
-    by = PlagSanitize.visible(str(analysis.get("note_by") or ""))
+    by = text.inline(analysis.get("note_by") or "")
     when = PlagMethod.moment_text(analysis["note_at"], utc_offset) if analysis.get("note_at") else ""
     return {"lines": lines, "attribution": ", ".join(part for part in (by, when) if part)}
 
 
-def _as_dict(f, index: int) -> dict:
+def _as_dict(f, index: int, text: _Text | None = None) -> dict:
+    text = text or _PLAIN
     if isinstance(f, dict):
         d = dict(f)
     else:
@@ -195,13 +259,18 @@ def _as_dict(f, index: int) -> dict:
     d.setdefault("triage_note", "")
     d.setdefault("intel", {})
     d["n"] = index
-    # Reports get shared around, so network-reachable indicators are defanged
-    # to make them non-clickable and safe to paste into a ticket.
-    d["display_value"] = PlagSanitize.visible(PlagGrep.defang(d.get("value", ""), d.get("type")))
+    kind, value = d.get("type", ""), str(d.get("value", ""))
+    # Reports get shared around, so network-reachable indicators are defanged to make them non-clickable and
+    # safe to paste into a ticket. A redacted copy prints the value's token instead.
+    token = text.redactor.token_for(kind, value) if text.redactor is not None else value
+    d["display_value"] = token if token != value else PlagSanitize.visible(PlagGrep.defang(value, kind))
     d["display_value_parts"] = _wrap_value(d["display_value"])
+    d["display_value_short"] = (d["display_value"] if len(d["display_value"]) <= ROLLUP_VALUE_CHARS
+                                else d["display_value"][:ROLLUP_VALUE_CHARS - 1] + "\u2026")
     # Context is usually one unbroken blob - pre-split it or it runs straight
     # off the edge of the table.
-    d["context_parts"] = _wrap_value(PlagSanitize.visible(str(d.get("context") or "")), CONTEXT_WRAP_COLUMNS)
+    d["context_parts"] = _wrap_value(text.context(d.get("context") or ""), CONTEXT_WRAP_COLUMNS)
+    d["description"] = text.plain(d.get("description") or "")
     d["type_label"] = TYPE_LABEL.get(d.get("type"), d.get("type", "").replace("_", " ").title())
     d["severity_label"] = SEVERITY_LABEL.get(d.get("severity"), d.get("severity", ""))
     d["mitre_described"] = [PlagMitre.describe(t) for t in d.get("mitre") or []]
@@ -209,11 +278,11 @@ def _as_dict(f, index: int) -> dict:
     # The scope entry is a note about the indicator, not a verdict, so it gets its
     # own row rather than posing as one more source.
     scope = intel.get("scope")
-    d["scope_note"] = scope.get("detail", "") if scope else ""
+    d["scope_note"] = text.inline(scope.get("detail", "")) if scope else ""
     # Every provider supporting this type is listed, so what wasn't checked shows
     # as plainly as what was. Checked ones sort first so answers aren't buried.
     d["intel_display"] = [
-        {"label": _PROVIDER_LABELS.get(source, source), **result}
+        {"label": _PROVIDER_LABELS.get(source, source), **result, "detail": text.inline(result.get("detail") or "")}
         for source, result in sorted(
             intel.items(),
             key=lambda item: (item[1].get("verdict") == "not_checked",
@@ -224,10 +293,10 @@ def _as_dict(f, index: int) -> dict:
     # One headline verdict, worst wins. Unchecked providers don't count, or an
     # all-unconfigured indicator would read "unknown" instead of "not checked".
     checked = [r for r in d["intel_display"] if r.get("verdict") != "not_checked"]
-    d["intel_summary"] = _summarise_intel(checked, scope)
+    d["intel_summary"] = _summarise_intel(checked, scope and {**scope, "detail": d["scope_note"]})
     d["verdict_label"] = PlagTriage.label(d.get("triage_status"))
-    d["triage_by"] = PlagSanitize.visible(str(d.get("triage_by") or ""))
-    d["triage_note_lines"] = _prose_lines(d.get("triage_note"))
+    d["triage_by"] = text.inline(d.get("triage_by") or "")
+    d["triage_note_lines"] = _prose_lines(d.get("triage_note"), text)
     return d
 
 
@@ -271,14 +340,14 @@ def _attack_rows(findings: list[dict]) -> list[dict]:
     return rows
 
 
-def _resolved_row(name: str, value) -> dict:
+def _resolved_row(name: str, value, text: _Text = _PLAIN) -> dict:
     """One row of the resolved-variables table.
 
     A resolved value can still be a stage rather than the payload - a list of
     character codes, or another Base64 blob. Decoding it here means the table
     shows what it holds instead of a wall of digits.
     """
-    shown = PlagSanitize.visible(PlagGrep.defang_text(str(value)))
+    shown = text.inline(value)
     row = {
         "name": name,
         "value": shown,
@@ -289,8 +358,8 @@ def _resolved_row(name: str, value) -> dict:
     }
     payload = PlagEncode.decode_payload(str(value))
     if payload:
-        how, text = payload
-        decoded = PlagSanitize.visible(PlagGrep.defang_text(text))
+        how, decoded_text = payload
+        decoded = text.inline(decoded_text)
         row["decoded_how"] = how
         row["decoded"] = decoded
         row["decoded_parts"] = _wrap_value(decoded, RESOLVED_WRAP_COLUMNS)
@@ -315,8 +384,9 @@ def _triage_counts(findings: list[dict]) -> dict:
 CODE_WRAP_COLUMNS = 96
 
 
-def _numbered_lines(text: str) -> list[dict]:
-    """Split into rows, hard-wrapping at a fixed column.
+def _numbered_rows(value: str, transform=None, limit: int | None = None) -> tuple[list[dict], bool]:
+    """Split into rows, hard-wrapping at a fixed column; stops at `limit` rows. Returns the rows and whether
+    anything was left out.
 
     xhtml2pdf does not reliably break a long unbroken token, so an
     obfuscated one-liner would run off the page edge. Wrapping here
@@ -326,19 +396,65 @@ def _numbered_lines(text: str) -> list[dict]:
     one-liner into an unreadable wall, and the line numbers were never
     referenced from anywhere else in the report. `gutter` stays in the row
     shape (always empty) so the templates need no special-casing.
+
+    `transform` (the redaction and defanging of an appendix) is applied to one line at a time and only to
+    the lines that are printed, so a script of millions of characters costs what the limit allows.
     """
     rows: list[dict] = []
-    for i, line in enumerate(PlagSanitize.visible(text or "").split("\n")):
+    cut = False
+    for i, line in enumerate((value or "").split("\n")):
+        if limit is not None and len(rows) >= limit:
+            cut = True
+            break
+        if transform is not None:
+            budget = None if limit is None else (limit - len(rows)) * CODE_WRAP_COLUMNS
+            if budget is not None:
+                # A value cut in half by the limit would not be recognised, so the line is read a little past it.
+                reach = budget + PlagRedact.MAX_LENGTH
+                cut = cut or len(line) > reach
+                line = line[:reach]
+            line = transform(line)
+            if budget is not None:
+                cut = cut or len(line) > budget
+                line = line[:budget]
+        line = PlagSanitize.visible(line)
         if not line:
             rows.append({"n": i + 1, "gutter": "", "text": ""})
             continue
         for offset in range(0, len(line), CODE_WRAP_COLUMNS):
+            if limit is not None and len(rows) >= limit:
+                cut = True
+                break
             rows.append({
                 "n": i + 1 if offset == 0 else "",
                 "gutter": "",
                 "text": line[offset:offset + CODE_WRAP_COLUMNS],
             })
-    return rows
+    return rows, cut
+
+
+def _numbered_lines(value: str) -> list[dict]:
+    return _numbered_rows(value)[0]
+
+
+# xhtml2pdf lays a block out in time that grows with the square of its length: 1,500 rows in one block took 19.8
+# seconds, the same rows in blocks of 40 took 2.6. An appendix is therefore handed to the template as blocks.
+CODE_BLOCK_ROWS = 40
+
+
+def _blocks(rows: list[dict]) -> list[list[dict]]:
+    return [rows[i:i + CODE_BLOCK_ROWS] for i in range(0, len(rows), CODE_BLOCK_ROWS)] or [[]]
+
+
+def _row_count(value: str) -> int:
+    """How many rows a text would take, counted without laying it out."""
+    return sum(max(1, -(-len(line) // CODE_WRAP_COLUMNS)) for line in (value or "").split("\n"))
+
+
+def _appendix(value: str, text: _Text) -> tuple[list[dict], dict | None]:
+    """The rows of an appendix, and {"shown", "total"} when the limit left some out."""
+    rows, cut = _numbered_rows(value, text.appendix, APPENDIX_LINES)
+    return rows, ({"shown": len(rows), "total": _row_count(value)} if cut else None)
 
 
 # Transforms are written "Pass N: ..." ("[layer 2] Pass N: ..." for a stage);
@@ -355,7 +471,7 @@ def _status_entries(pass_log: list) -> list:
     return [e for e in pass_log if not _TRANSFORM_RE.match(str(e))]
 
 
-def layer_rows(layers: dict | None, findings: list) -> list[dict]:
+def layer_rows(layers: dict | None, findings: list, text: _Text = _PLAIN) -> list[dict]:
     """One row per layer for the report's Layers section; empty when the
     analysis has no stages (legacy pipeline, or nothing was handed off)."""
     if not layers or len(layers.get("artifacts") or []) < 2:
@@ -371,14 +487,14 @@ def layer_rows(layers: dict | None, findings: list) -> list[dict]:
             how += f": {art['edge_detail']}"
         rows.append({
             "id": art["id"], "parent": art.get("parent_id") or "", "language": art["language"],
-            "how": how, "depth": art["depth"], "size": art["size"],
+            "how": text.inline(how), "depth": art["depth"], "size": art["size"],
             "indicators": counts.get(art.get("layer_path", ""), 0),
-            "flags": ", ".join(art.get("flags") or []),
+            "flags": text.inline(", ".join(art.get("flags") or [])),
         })
     return rows
 
 
-def layer_notes(layers: dict | None) -> list[str]:
+def layer_notes(layers: dict | None, text: _Text = _PLAIN) -> list[str]:
     """Limits the layered run hit and what it left for review, in words."""
     if not layers:
         return []
@@ -390,7 +506,7 @@ def layer_notes(layers: dict | None) -> list[str]:
     if layers.get("rejected"):
         notes.append(f"{len(layers['rejected'])} proposed transform(s) or stage(s) were rejected "
                      f"by a safety gate and left as written")
-    return notes
+    return [text.inline(note) for note in notes]
 
 
 def _source_line(analysis: dict) -> str:
@@ -401,12 +517,31 @@ def _source_line(analysis: dict) -> str:
     return "Pasted script" if kind == "pasted" else f"File: {filename}"
 
 
+def _rollups(rolled: dict[str, list[dict]], whole_types: set[str]) -> tuple[list[dict], dict | None]:
+    """Roll-up tables for the findings that have no detail table, the biggest first. The findings of a type
+    arrive most severe first. Returns the tables printed and what the table limit left out."""
+    ordered = sorted(rolled.items(), key=lambda kv: -len(kv[1]))
+    tables = []
+    for kind, items in ordered[:ROLLUP_TABLES]:
+        label = TYPE_LABEL.get(kind, kind.replace("_", " ").title())
+        rows = items[:ROLLUP_ROWS]
+        more_word = "" if kind in whole_types else "more "
+        tables.append({"type": kind, "label": label, "count": len(items), "shown": len(rows),
+                       "more": len(items) - len(rows), "rows": rows,
+                       "title": f"{len(items):,} {more_word}{label} findings"})
+    left = ordered[ROLLUP_TABLES:]
+    omitted = {"count": sum(len(items) for _kind, items in left), "types": len(left)} if left else None
+    return tables, omitted
+
+
 def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: float | None = None,
-                          redact_iocs: bool = False, conn=None) -> dict:
+                          redact_iocs: bool = False, conn=None, exact_text: bool = False) -> dict:
     if utc_offset is None:
         utc_offset = PlagConfig.DEFAULT_UTC_OFFSET
 
-    findings = [_as_dict(f, i + 1) for i, f in enumerate(analysis.get("findings", []))]
+    raw_findings = analysis.get("findings", [])
+    text = _Text(PlagRedact.Redactor(raw_findings) if redact_iocs else None, exact_text)
+    findings = [_as_dict(f, i + 1, text) for i, f in enumerate(raw_findings)]
     # A verdict is true as of the moment the provider gave it; the report says when that was.
     for f in findings:
         for row in f["intel_display"]:
@@ -415,16 +550,37 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         f["triage_when"] = PlagMethod.moment_text(f["triage_at"], utc_offset) if f.get("triage_at") else ""
     geo_map = geo_for_findings(findings, conn, analysis.get("id"))
     for f in findings:
-        f["geo_rows"] = PlagGeo.describe(geo_map.get(_geo_host(f))) if f.get("type") in ("ip", "ip_port") else []
+        # The network block and the reverse name spell out where the address is, so a redacted copy leaves them out.
+        f["geo_rows"] = ([{**row, "value": text.inline(row["value"])}
+                          for row in PlagGeo.describe(geo_map.get(_geo_host(f)))
+                          if text.redactor is None or row["label"] not in ("Network", "Reverse DNS")]
+                         if f.get("type") in ("ip", "ip_port") else [])
     severity_counts = _severity_counts(findings)
     triage_counts = _triage_counts(findings)
     normalized = {**analysis, "findings": findings}
+
+    # Thousands of detail tables are what made a report take minutes to lay out. The most severe findings get one;
+    # the rest, and every finding of a type with very many, are rows of roll-up tables.
+    type_counts: dict[str, int] = {}
+    for f in findings:
+        type_counts[f["type"]] = type_counts.get(f["type"], 0) + 1
+    whole_types = {kind for kind, n in type_counts.items() if n > ROLLUP_THRESHOLD}
+    rank = {severity: i for i, severity in enumerate(SEVERITY_ORDER)}
+    by_severity = sorted(findings, key=lambda f: (rank.get(f.get("severity"), len(rank)), f["n"]))
+    detail_numbers = {f["n"] for f in [f for f in by_severity if f["type"] not in whole_types][:DETAIL_TABLES]}
+    detailed = [f for f in findings if f["n"] in detail_numbers]
+    rolled: dict[str, list[dict]] = {}
+    for f in by_severity:
+        if f["n"] not in detail_numbers:
+            rolled.setdefault(f["type"], []).append(f)
+    rollups, rollup_omitted = _rollups(rolled, whole_types)
+    glance_rows = detailed
 
     # Note: not called "items" - Jinja would resolve `group.items` to the
     # dict's built-in method rather than this key.
     grouped = [
         {"severity": sev, "label": SEVERITY_LABEL[sev],
-         "entries": [f for f in findings if f.get("severity") == sev]}
+         "entries": [f for f in detailed if f.get("severity") == sev]}
         for sev in SEVERITY_ORDER
     ]
     grouped = [g for g in grouped if g["entries"]]
@@ -446,50 +602,70 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     # Resolved values usually contain the payload's real IOCs, so they get
     # the same defanging treatment as the findings table.
     resolved_vars = analysis.get("resolved_vars") or {}
-    resolved_display = [_resolved_row(name, value) for name, value in resolved_vars.items()]
-    rows = layer_rows(analysis.get("layers"), findings)
+    resolved_display = [_resolved_row(name, value, text) for name, value in resolved_vars.items()]
+    rows = layer_rows(analysis.get("layers"), findings, text)
     attack_rows = _attack_rows(findings)
+    method = PlagMethod.facts(normalized, utc_offset)
+    method["limits_hit"] = [text.inline(note) for note in method["limits_hit"]]
+
+    original_rows, original_cut = _appendix(original_text, text)
+    deobfuscated_source = analysis.get("deobfuscated_raw") or analysis.get("deobfuscated", "")
+    raw_rows, raw_cut = _appendix(deobfuscated_source, text)
+    appendix_truncated = {key: cut for key, cut in (("original", original_cut), ("deobfuscated", raw_cut)) if cut}
 
     return {
         "layer_rows": rows,
-        "conclusion": _conclusion(analysis, utc_offset),
+        "conclusion": _conclusion(analysis, utc_offset, text),
         "attack_rows": attack_rows,
-        "method": PlagMethod.facts(normalized, utc_offset),
-        "layer_notes": layer_notes(analysis.get("layers")) if rows else [],
+        "method": method,
+        "layer_notes": layer_notes(analysis.get("layers"), text) if rows else [],
         "analysis": normalized,
         "grouped_findings": grouped,
+        "rollups": rollups,
+        "rollup_omitted": rollup_omitted,
+        "glance_rows": glance_rows,
+        "glance_not_listed": len(findings) - len(glance_rows),
         "redact_iocs": redact_iocs,
+        "exact_text": exact_text,
+        "appendix_truncated": appendix_truncated,
         "generated_at": generated_display,
         "generated_date": generated_date,
         "generated_time": generated_time,
         "generated_tz": tz_label,
         "watermark_data_uri": PlagWatermark.watermark_data_uri(),
         "tagline": TAGLINE,
-        "source_line": _source_line(analysis),
+        "source_line": text.inline(_source_line(analysis)),
         "counts": severity_counts,
         "triage_counts": triage_counts,
         "total_findings": len(findings),
         "original_sha256": original_sha256,
         "input_evidence": input_evidence,
         "hash_basis": PlagEvidence.label(input_evidence),
-        "original_lines": _numbered_lines(original_text),
-        "deobfuscated_lines": _numbered_lines(analysis.get("deobfuscated", "")),
-        "deobfuscated_raw_lines": _numbered_lines(
-            analysis.get("deobfuscated_raw") or analysis.get("deobfuscated", "")
-        ),
-        "toc": _toc(bool(grouped), bool(rows), bool(attack_rows)),
+        "original_lines": original_rows,
+        "original_blocks": _blocks(original_rows),
+        "deobfuscated_raw_blocks": _blocks(raw_rows),
+        # Appendix A's own text is the unformatted one; this is the formatted version, kept for callers that ask.
+        "deobfuscated_lines": _numbered_rows(analysis.get("deobfuscated", ""), text.appendix, APPENDIX_LINES)[0],
+        "deobfuscated_raw_lines": raw_rows,
+        "toc": _toc(bool(grouped) or bool(rollups), bool(rows), bool(attack_rows)),
         "resolved_vars": resolved_vars,
         "resolved_display": resolved_display,
         "pass_log_display": [
-            {"entry": PlagSanitize.visible(str(entry)), "why": PlagExplain.explain(entry)}
+            {"entry": text.inline(entry), "why": text.plain(PlagExplain.explain(entry))}
             for entry in _transform_entries(analysis.get("pass_log", []))
         ],
-        "analysis_notes": [PlagSanitize.visible(str(note)) for note in _status_entries(analysis.get("pass_log", []))],
+        "analysis_notes": [text.inline(note) for note in _status_entries(analysis.get("pass_log", []))],
         "severity_chart": PlagCharts.severity_bar_chart(severity_counts) if findings else None,
         "triage_chart": PlagCharts.triage_pie_chart(triage_counts) if findings else None,
         "logo_data_uri": _logo_data_uri(),
         "analyst_name": analyst_name,
     }
+
+
+def redaction_key(analysis: dict) -> dict[str, str]:
+    """Token -> the value it stands for, for the redacted copy of this analysis. It is the analyst's to keep and is
+    never part of a report."""
+    return PlagRedact.Redactor(analysis.get("findings", [])).key()
 
 
 # Body sections in template order. `heading` is what _locate_sections matches
@@ -543,7 +719,7 @@ def _combined_toc(sections: list[dict]) -> list[dict]:
         })
         # No "Analysis Summary" sub-entry: in a combined report the analysis heading
         # is the summary, so the entry would point at nothing.
-        subs = [s for s in _sections_for(bool(section.get("grouped_findings")),
+        subs = [s for s in _sections_for(bool(section.get("grouped_findings")) or bool(section.get("rollups")),
                                          bool(section.get("layer_rows")), bool(section.get("attack_rows")))
                 if s[0] != "summary"]
         for j, (slug, heading, title) in enumerate(subs, 1):
@@ -555,22 +731,33 @@ def _combined_toc(sections: list[dict]) -> list[dict]:
 
 
 def render_html(analysis: dict, analyst_name: str = "", utc_offset: float | None = None,
-                 redact_iocs: bool = False, conn=None) -> str:
+                 redact_iocs: bool = False, conn=None, exact_text: bool = False) -> str:
     template = _env.get_template("report.html")
-    return template.render(**build_report_context(analysis, analyst_name, utc_offset, redact_iocs, conn))
+    return template.render(**build_report_context(analysis, analyst_name, utc_offset, redact_iocs, conn, exact_text))
+
+
+def render_html_export(analysis: dict, analyst_name: str = "", utc_offset: float | None = None,
+                        redact_iocs: bool = False, conn=None, exact_text: bool = False) -> str:
+    """The report as one self-contained HTML file: its styles, logo and watermark are inside it, it loads nothing
+    and runs nothing, and a browser can read it without the PDF machinery."""
+    template = _env.get_template("report.html")
+    context = build_report_context(analysis, analyst_name, utc_offset, redact_iocs, conn, exact_text)
+    return template.render(web=True, **context)
 
 
 def render_combined_pdf(analyses: list[dict], analyst_name: str = "",
                          utc_offset: float | None = None, redact_iocs: bool = False,
-                         conn=None) -> bytes:
+                         conn=None, exact_text: bool = False) -> bytes:
     """One document covering several analyses - a shared cover and contents,
     then each analysis in full. Used when a batch is submitted and the
     analyst wants a single artefact to hand over."""
     if not analyses:
         raise ValueError("No analyses to combine")
+    left_out = max(0, len(analyses) - COMBINED_MAX_ANALYSES)
+    analyses = analyses[:COMBINED_MAX_ANALYSES]
 
     sections = [
-        build_report_context(a, analyst_name, utc_offset, redact_iocs, conn) for a in analyses
+        build_report_context(a, analyst_name, utc_offset, redact_iocs, conn, exact_text) for a in analyses
     ]
     totals = {"high": 0, "medium": 0, "low": 0, "info": 0}
     for section in sections:
@@ -591,6 +778,9 @@ def render_combined_pdf(analyses: list[dict], analyst_name: str = "",
         "analyst_name": analyst_name,
         "tagline": TAGLINE,
         "redact_iocs": redact_iocs,
+        "exact_text": exact_text,
+        "included": len(analyses),
+        "left_out": left_out,
     }
     ids = [a.get("id") for a in analyses if a.get("id")]
     label = ", ".join(str(i) for i in ids[:4]) + (" +" if len(ids) > 4 else "")
@@ -599,11 +789,51 @@ def render_combined_pdf(analyses: list[dict], analyst_name: str = "",
 
 
 def render_pdf(analysis: dict, analyst_name: str = "", utc_offset: float | None = None,
-                redact_iocs: bool = False, conn=None) -> bytes:
-    context = build_report_context(analysis, analyst_name, utc_offset, redact_iocs, conn)
+                redact_iocs: bool = False, conn=None, exact_text: bool = False) -> bytes:
+    context = build_report_context(analysis, analyst_name, utc_offset, redact_iocs, conn, exact_text)
     analysis_id = analysis.get("id")
     title = f"Plaguards Report {analysis_id}" if analysis_id else "Plaguards Report"
     return _render_split("report.html", context, "PDF report", title=title)
+
+
+# One render of a given analysis at a time: a second request waits for the first and is served its result.
+_RENDER_LOCKS: dict[int, threading.Lock] = {}
+_RENDER_LOCKS_GUARD = threading.Lock()
+
+
+def _render_lock(analysis_id: int) -> threading.Lock:
+    with _RENDER_LOCKS_GUARD:
+        return _RENDER_LOCKS.setdefault(analysis_id, threading.Lock())
+
+
+def _render_key(analysis: dict, geo: dict, options: dict) -> str:
+    """What a render depends on: the analysis as stored (findings, triage, notes, lookups), where the addresses
+    are, the options, the template version and the tool version."""
+    material = json.dumps({"render": RENDER_VERSION, "tool": __version__, "analysis": analysis, "geo": geo,
+                           "options": options}, sort_keys=True, default=str)
+    return hashlib.sha256(material.encode("utf-8", "replace")).hexdigest()
+
+
+def cached_pdf(conn, analysis_id: int, analyst_name: str | None = None, utc_offset: float | None = None,
+               redact_iocs: bool = False, exact_text: bool = False) -> bytes | None:
+    """The PDF of a stored analysis: the render made before when nothing it depends on has changed, else a new
+    one, kept. None when there is no such analysis. Asked for together, one analysis is laid out once."""
+    analysis = PlagStore.get_analysis(conn, analysis_id)
+    if analysis is None:
+        return None
+    if analyst_name is None:
+        analyst_name = PlagConfig.get_analyst_name(conn)
+    if utc_offset is None:
+        utc_offset = PlagConfig.get_utc_offset(conn)
+    key = _render_key(analysis, PlagStore.get_geo(conn, analysis_id),
+                      {"analyst": analyst_name, "offset": utc_offset, "redact": redact_iocs, "exact": exact_text})
+    with _render_lock(analysis_id):
+        cached = PlagStore.get_cached_report(conn, key)
+        if cached is not None:
+            return cached
+        pdf = render_pdf(analysis, analyst_name, utc_offset, redact_iocs, conn, exact_text)
+        PlagStore.put_cached_report(conn, key, analysis_id, pdf)
+        return pdf
 
 
 def _render_one(template_name: str, context: dict, part: str, what: str) -> bytes:

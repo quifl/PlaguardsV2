@@ -117,19 +117,29 @@ document.addEventListener("DOMContentLoaded", () => {
     toggle.addEventListener("click", () => sidebar.classList.toggle("open"));
   }
 
-  // Report options: keep the View/Download links in sync with the
-  // "Redact IOC values" toggle.
+  // Report options: keep every report link in sync with the "Redact IOC values" and "Exact text" toggles.
   const iocToggle = document.getElementById("reportIocs");
+  const exactToggle = document.getElementById("reportExact");
   if (iocToggle) {
     const syncReportLinks = () => {
-      ["viewReportBtn", "downloadReportBtn"].forEach((id) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        el.href = el.dataset.base + (iocToggle.checked ? "?redact=1" : "");
+      const options = [];
+      if (iocToggle.checked) options.push("redact=1");
+      if (exactToggle && exactToggle.checked) options.push("exact=1");
+      document.querySelectorAll("[data-base]").forEach((el) => {
+        el.href = el.dataset.base + (options.length ? "?" + options.join("&") : "");
       });
     };
     iocToggle.addEventListener("change", syncReportLinks);
+    if (exactToggle) exactToggle.addEventListener("change", syncReportLinks);
     syncReportLinks();
+  }
+
+  // The export menu closes when the page is clicked anywhere else.
+  const exportMenu = document.getElementById("exportMenu");
+  if (exportMenu) {
+    document.addEventListener("click", (event) => {
+      if (!exportMenu.contains(event.target)) exportMenu.removeAttribute("open");
+    });
   }
 
   // Show the chosen filename next to the styled file button, and accept files
