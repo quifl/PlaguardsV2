@@ -756,6 +756,12 @@ def stage_body(segment: str, start: int, limit: int) -> tuple[int, int, str]:
 _MSHTA_RE = re.compile(_EXE + r"mshta(?:\.exe)?[ \t]+", re.IGNORECASE)
 _HOST_RE = re.compile(_EXE + r"(?:c|w)script(?:\.exe)?(?:[ \t]+//?\w+(?::\w+)?)*[ \t]+(?P<file>\"[^\"\n]+\"|[^ \t\n]+)",
                       re.IGNORECASE)
+# `forfiles ... /c "command"`: the command is run through cmd.exe. One that starts with an interpreter is read as
+# that interpreter's own stage; any other is a batch stage of its own.
+_FORFILES_RE = re.compile(
+    _EXE + r"forfiles(?:\.exe)?(?=[ \t])(?:[^\"&|\n]|\"[^\"\n]*\")*?[ \t]/c[ \t]+(?:\"(?P<q>[^\"\n]*)\"|(?P<b>[^ \t\n&|]+))",
+    re.IGNORECASE)
+_INTERPRETER_RE = re.compile(r"(?i)^[ \t]*\"?(?:[\w:.\\/%$ -]*[\\/])?(?:cmd|powershell|pwsh|mshta|wscript|cscript)(?:\.exe)?\b")
 
 
 def _stages(segment: str, base: int, state: _State) -> None:
@@ -800,6 +806,14 @@ def _stages(segment: str, base: int, state: _State) -> None:
     for m in _HOST_RE.finditer(segment):
         state.notes.append(Record("script host run on a file: recorded, the file is not part of the input",
                                   m.group("file").strip('"')[:120]))
+    for m in itertools.islice(_FORFILES_RE.finditer(segment), MAX_STAGES_PER_COMMAND):
+        group = "q" if m.group("q") is not None else "b"
+        command = m.group(group)
+        if not command.strip() or _INTERPRETER_RE.match(command):
+            continue                        # nothing to run, or a stage the interpreter's own finder reads
+        inherit = stage_inherit("", state.variables, state.unknown)
+        state.stages.append((base + m.start(group), base + m.end(group), command, Lang.BATCH, "forfiles /c", inherit,
+                             command))
 
 
 @dataclass

@@ -8,8 +8,8 @@ substitution visible in one place.
 """
 from __future__ import annotations
 
-from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagInterpPass, PlagJsLayer, PlagLiteralPasses, PlagPropagate,
-               PlagPsChars, PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
+from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagInterpPass, PlagJsLayer, PlagLaunch, PlagLiteralPasses,
+               PlagPropagate, PlagPsChars, PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
 from .PlagArtifact import Lang
 from .PlagPassApi import Registry
 
@@ -86,6 +86,9 @@ def build_registry() -> Registry:
     enc.after = (*enc.after, "handoff.js", "handoff.vbs")
     registry.register(standalone)
     standalone.after = ()
+    # A job, a remote call, a WMI process, WScript.Shell Run and Exec: stages in any of the languages.
+    for p in PlagLaunch.passes():
+        registry.register(p)
     for p in (*replaced, *swapped, *PlagAdapters.cmd_passes()):
         p.after = ()
         registry.register(p)

@@ -56,7 +56,8 @@ _EXPLAINED_RE = re.compile(
     r"(?<![\w-])(?:iex|invoke-expression)\s*\(?\s*" + _LAYER + r"|" + _LAYER + r"\s*\)?\s*\|\s*(?:iex|invoke-expression)\b",
     re.IGNORECASE)
 # Stages that start a new process and so cannot write the variables of the script that starts them.
-NEW_PROCESS_EDGES = ("-EncodedCommand", "-Command")
+# `Start-Job` and a remote `Invoke-Command` run their script block with a scope of its own.
+NEW_PROCESS_EDGES = ("-EncodedCommand", "-Command", "Start-Job", "Invoke-Command (remote)")
 
 MAX_CODE_VIEW = 2_000_000
 
