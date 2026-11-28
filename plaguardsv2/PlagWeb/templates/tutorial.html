@@ -238,13 +238,22 @@
     <li>Click a card to see its <strong>context</strong> (the surrounding source), its
       <strong>MITRE ATT&amp;CK</strong> technique where one maps cleanly, and threat intel.</li>
     <li><strong>Expand all</strong> / <strong>Collapse all</strong> work through the list quickly.</li>
-    <li>Each card carries <strong>Confirm Threat</strong>, <strong>False Positive</strong> and
-      <strong>Unknown</strong>. <strong>Mark all as</strong> applies one verdict to every
-      finding in a single request.</li>
+    <li>Each card carries <strong>Confirmed threat</strong>, <strong>False positive</strong>,
+      <strong>Undetermined</strong> and <strong>Unreviewed</strong>, and a field for your
+      <strong>note</strong>, saved with the verdict. <strong>Mark</strong> applies one verdict to
+      every finding, or to every finding of one type, in a single request.</li>
+    <li><strong>Analyst conclusion</strong> is yours to write about the whole analysis. The
+      <strong>Assessment</strong> panel adds up what was seen: the stages, a score out of 100 with
+      every factor in it, what could not be read and what to do next. It is an aid, not a verdict.</li>
+    <li><strong>More exports</strong> holds the HTML report, Excel, CSV, the canonical JSON, the
+      indicator lists, a STIX 2.1 bundle, a MISP event, the layers as text and the redaction key.
+      <strong>Redact IOC values</strong> replaces every value in the report with a token;
+      <strong>Exact text in appendices</strong> prints the appendices as written.</li>
   </ol>
   <p class="why">Severity describes the <em>technique observed</em>, not confirmed impact.
   A download cradle is High because that is what cradles are, not because this sample is
-  proven malicious. Your verdict is what the report treats as authoritative.</p>
+  proven malicious. Your verdict is recorded with your name and the time, and the assessment and
+  the ATT&amp;CK table leave out what you mark false positive.</p>
   <div class="pocolo-actions">
     <a class="link-chip" href="#" data-start-tour="findings"><i class="bi bi-play-circle"></i> Show me this</a>
   </div>
@@ -367,7 +376,9 @@
     <li>A batch upload (several files, or a zip) is <strong>one entry</strong>, not one per
       file. Expand it to see each file's own status and duration, and <strong>View</strong>
       any of them individually. Its own checkbox selects every file inside it at once.</li>
-    <li><strong>View</strong> reopens an analysis, triage verdicts and all.</li>
+    <li><strong>View</strong> reopens an analysis, triage verdicts and all. The search box finds
+      analyses by file name, indicator or hash: a defanged value pasted from a report matches, and a
+      hash matches by its first characters.</li>
     <li>Tick rows (or <strong>Select all</strong>) to <strong>Export as zip</strong>,
       build a <strong>Combined report</strong>, or <strong>Delete Selected</strong>.</li>
     <li>Only the most recent are kept. Set how many under Settings &rarr; General.
@@ -440,7 +451,9 @@
       the script in on stdin. <span class="mono">list</span> shows past analyses.</li>
     <li><span class="mono">--pdf FILE</span> and <span class="mono">--json FILE</span> write the
       same report and results you'd get in the browser;
-      <span class="mono">--redact-iocs</span> produces the redacted copy.</li>
+      <span class="mono">--redact-iocs</span> produces the redacted copy and writes the key beside it;
+      <span class="mono">--exact-text</span> prints the appendices as written;
+      <span class="mono">--export-dir DIR</span> writes the JSON, STIX, MISP, indicator lists and layers.</li>
     <li><span class="mono">--no-intel</span>, <span class="mono">--no-cache</span> and
       <span class="mono">--no-store</span> control lookups and persistence;
       <span class="mono">--intel-budget</span> and <span class="mono">--intel-max</span> bound

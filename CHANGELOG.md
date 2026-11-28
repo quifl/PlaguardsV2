@@ -174,6 +174,76 @@ severity.
   the analysed file gets a *Sample SHA-256* finding. Providers are asked about
   the hashes only.
 
+### Reports
+
+- **A redacted report holds no indicator value.** Redaction printed values
+  black-on-black, which is still text: it could be selected, copied and
+  extracted, and the same values stayed in clear in the context snippets, the
+  notes and both appendices. Each value is now replaced by a token such as
+  `[REDACTED-URL-1]` before the text is laid out, wherever and however it is
+  spelled (as written, defanged, in capitals, without its scheme, across the cut
+  of a wrapped line), and a value inside a longer one gets the longer one's token.
+  The network block and the reverse name of an address are left out of a
+  redacted copy, and so is the partial word at each end of a context snippet.
+  The key that maps tokens back is its own download, and a file beside the PDF
+  from the command line. A combined report uses one set of tokens for all its files.
+- **Reports are defanged everywhere.** Context snippets and appendices carried
+  live URLs. They are defanged now; *Exact text in appendices* (and
+  `--exact-text`) prints them as written and says so, and never undoes a redaction.
+- **A report takes seconds, not minutes.** A 200 KB script took 93 seconds to
+  render and 500 KB outlived the worker timeout, on a plain GET. Laying an
+  appendix out as one block cost time that grows with the square of its length:
+  it is now blocks of 40 rows, 1,500 rows at most, and says what it left out.
+  Only the 150 most severe findings get a detail table, the rest are rows of
+  roll-up tables, the resolved-variables table prints 200 rows, and a combined
+  report holds 30 analyses. A 200 KB script now takes 3 seconds, a 5 MB script 3,
+  and a report with a thousand findings 22. A finished PDF is kept, per analysis
+  and set of options, and served again until the analysis, the triage, the
+  options or the tool change; one analysis renders once at a time. The report
+  is also one self-contained HTML file (5 MB: 0.2 seconds).
+- **An assessment, and it says it is an aid.** A new page keeps the evidence,
+  the observations, the assessment (a score out of 100 that is the sum of the
+  factors listed under it) and the recommendations apart, and ends with your
+  conclusion. It is on the dashboard, in the command line summary and in the
+  JSON, and your triage changes it: a false positive counts for nothing and a
+  confirmed threat adds a factor of its own.
+- **ATT&CK techniques have names and tactics.** T1657, T1021.002, T1543.003 and
+  T1027.010 printed bare. A table lists each technique under the tactic it
+  serves with its evidence, and the spreadsheet has the same sheet. A mutex no
+  longer claims technique T1027.
+- **A "Method and limits" box** prints the tool and rule-pack versions, the
+  pipeline, how long the run took, how the lookups were set up and when they
+  last answered, the limits the run reached and the SHA-256 of the canonical JSON.
+  A report made with the legacy pipeline says that it is frozen and what is known
+  to be wrong with it.
+- **Exports.** The canonical JSON, a STIX 2.1 bundle, a MISP event, a list of
+  indicators (raw or defanged), every layer as a text file in a zip, an HTML
+  report, and a workbook with Summary, Intel, ATT&CK and Transforms sheets next
+  to Findings and Layers. The same analysis gives the same bytes; a false
+  positive, a partial value and a rule's name are never exported as indicators.
+  `--export-dir` writes them from the command line. The text of every layer is
+  now stored with the analysis.
+- **Triage you can stand behind.** A note on every finding and a conclusion for
+  the analysis (there was nowhere to type one), who recorded a verdict and when
+  (the analyst named in Settings, never what a request claims), a verdict for
+  every finding of one type at once, and the notes printed in reports and tables.
+  The stored value `unknown` reads **Undetermined** everywhere: it is also what
+  a provider says when it has no data.
+- **History is searched** by file name, indicator or hash, a defanged value
+  pasted from a report included, and says what each row matched. A combined
+  report relates its files with a table of the values they share.
+- **A long script no longer makes the result page huge.** The page printed a
+  5 MB script twice. It prints the first 60,000 characters of each and loads the
+  rest on request, gives each layer a tab, compares the original and the
+  deobfuscated script side by side, and keeps the survey of encoded runs instead
+  of finding it again on every view.
+- **A paste or upload that raises is stored.** It returned an error page and
+  kept nothing; it is saved as a failed analysis with the reason and the text.
+
+Changed on purpose: the black-on-black style of a redacted copy is gone, the
+"Unknown" verdict is "Undetermined", and a pasted script that contains a `\r\n`
+is no longer shown with `\x0d` at the end of each line.
+
 ### Security
 
 - **The dashboard listens on this computer only, unless you say otherwise.**

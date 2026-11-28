@@ -1,4 +1,4 @@
-{% from "report_parts.html" import appendix_cut, appendix_text_note, assessment_section, attack_matrix, code_blocks, findings_table, glance_notes, method_box, rollup_tables -%}
+{% from "report_parts.html" import appendix_cut, appendix_text_note, assessment_section, attack_matrix, code_blocks, disclaimer, findings_table, glance_notes, method_box, rollup_tables -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -334,38 +334,7 @@
 
 {# A formal notice rather than loose prose: a bordered block with a banner
    and numbered clauses, laid over the page watermark. #}
-<table class="notice"><tr><td class="notice-c">
-  <span class="notice-band">IMPORTANT: READ BEFORE RELYING ON THIS DOCUMENT</span>
-
-  <table class="dclauses">
-    <tr>
-      <td class="dc-n">1.</td>
-      <td class="dc-t"><b>This report is an investigative aid, not a verdict.</b> It records what static analysis could determine about the submitted input. It does not establish that the sample is malicious, nor that it is safe.</td>
-    </tr>
-    <tr>
-      <td class="dc-n">2.</td>
-      <td class="dc-t"><b>Nothing was executed.</b> Deobfuscation is performed by rewriting literal values only. No part of the input was run, and no network connection was made on its behalf.</td>
-    </tr>
-    <tr>
-      <td class="dc-n">3.</td>
-      <td class="dc-t"><b>Deobfuscation is best-effort.</b> Techniques that depend on runtime state cannot be resolved statically. The transform log records exactly what was applied; anything not listed there was left untouched.</td>
-    </tr>
-    <tr>
-      <td class="dc-n">4.</td>
-      <td class="dc-t"><b>Threat-intelligence results reflect third-party data at the time of the lookup</b> and may change without notice. Indicators that are reserved or non-routable are marked as such rather than being reported as clean.</td>
-    </tr>
-    <tr>
-      <td class="dc-n">5.</td>
-      <td class="dc-t"><b>Indicator values are defanged</b> (1[.]2[.]3[.]4, hxxp://) so that they cannot be clicked or resolved by accident. Refang them before use in any tooling.</td>
-    </tr>
-    <tr>
-      <td class="dc-n">6.</td>
-      <td class="dc-t"><b>The analyst verdict is authoritative.</b> Severity reflects the technique observed, not confirmed impact. The reviewer's decision on each finding is what this report treats as its conclusion.</td>
-    </tr>
-  </table>
-
-  <span class="notice-foot">Issued by PlaguardsV2</span>
-</td></tr></table>
+{{ disclaimer(redact_iocs, exact_text) }}
 {% endif %}
 
 {% if part != "front" %}

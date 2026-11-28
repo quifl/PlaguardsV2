@@ -249,21 +249,65 @@ A URL with a part the script fills in at run time (`http://$server/x`,
 | Page | What you do there |
 |---|---|
 | **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .txt .vbs .js .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission; a pasted script can be up to 5 MB, too). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
-| **Result** | The readable script (every layer under its own header, with a table of layers), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel and triage buttons on the right. The page opens as soon as the script is read; threat-intel answers arrive while it is open, and it reloads itself when they are in. Mark each finding Confirmed Threat, False Positive or Unknown, one at a time or all at once. Export the findings as PDF, Excel or CSV. |
-| **History** | Past analyses, newest first, with completion time, duration and status. A batch upload is one entry you can expand. Select rows to export a zip of PDFs, build one combined report, or delete them. How many analyses are kept is set in Settings. |
+| **Result** | An assessment (an aid, not a verdict: the stages, what the script was seen to do, a score and every factor in it, what could not be read), the readable script (a tab for each layer, a long text that loads when you ask, a side-by-side view against the original), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel, your verdict and a note on the right. The page opens as soon as the script is read; threat-intel answers arrive while it is open, and it reloads itself when they are in. Mark each finding Confirmed threat, False positive, Undetermined or Unreviewed, one at a time or for every finding of one type, and write your conclusion about the analysis. Reports and exports: the PDF, and under *More exports* an HTML report, Excel, CSV, the canonical JSON, indicator lists, STIX 2.1, a MISP event and the layers as text. |
+| **History** | Past analyses, newest first, with completion time, duration and status. A batch upload is one entry you can expand. Search by file name, indicator or hash (a defanged value pasted from a report matches, and a hash matches by its first characters); each row says what it matched. Select rows to export a zip of PDFs, build one combined report, or delete them. How many analyses are kept is set in Settings. |
 | **Tutorial** | Every page explained, plus a guided tour of the app. |
 | **Settings** | API keys, what providers are told (Lookups), the three GeoLite2 database paths, the offline CyberChef status, how much history to keep, the analyst name printed on reports, the UTC offset for timestamps, and a button that clears stored history. |
 
 **Reports.** The PDF has a cover, clickable contents with page numbers, a
-disclaimer, a summary with charts, the findings table and detail, the
-transform log, resolved variables, and both scripts in full. When the input
-had more than one layer, it also has a "Layers of the input" section, and the
-Excel file a Layers sheet. The summary gives the SHA-256, SHA-1 and MD5 of the
-input as it arrived, its size and encoding; a pasted script, which has no file,
-is hashed as the text the form sent and the report says so. Each provider
-answer carries the time it was given. Indicators are defanged everywhere so nothing in a
-report is clickable, and you can redact them before sharing. Severity
-describes the technique observed, not confirmed impact.
+disclaimer and a summary with charts. An *Assessment* page follows. It keeps
+four things apart: the evidence (the stages the input went through, and what the
+tool could not read), the observations (what the script was seen to do, with the
+values that show it), the assessment (a score out of 100 that is the sum of the
+factors listed under it) and the recommendations (what to do next, by kind of
+finding), and it ends with your own conclusion. It is an aid, not a verdict, and
+your triage changes it: a finding marked false positive counts for nothing in it
+or in the ATT&CK table, and findings marked as a threat add a factor of their
+own. Then come the findings table, a MITRE ATT&CK table (tactic, technique with
+its name, and the evidence), the finding details with your notes, who recorded a
+verdict and when, the transform log, resolved variables, the layers, a *Method
+and limits* box (tool and rule-pack versions, the pipeline, how the lookups were
+set up and when they last answered, the limits the run reached, and the SHA-256
+of the canonical JSON) and both scripts. The summary gives the SHA-256, SHA-1 and
+MD5 of the input as it arrived, its size and encoding; a pasted script, which has
+no file, is hashed as the text the form sent and the report says so. Each
+provider answer carries the time it was given. Severity describes the technique
+observed, not confirmed impact. A combined report opens with the values several
+of its files share ("seen in 2 of 3").
+
+**Defanging and redaction.** Indicators are defanged everywhere in a report,
+context snippets and appendices included, so nothing in it is clickable. A
+redacted copy goes further: every indicator value is replaced by a token such as
+`[REDACTED-URL-1]` wherever it appears and however it is spelled (as written,
+defanged, in capitals, without its scheme), so the value is not in the document
+at all, only the token. The key that maps the tokens back is a separate download
+(*More exports*, or `.redaction-key.json` beside the PDF from the command line);
+keep it apart from the report. Ticking *Exact text in appendices* prints the
+appendices as written, with live indicators, and says so on the page; a redacted
+copy stays redacted either way. A value the script only builds at run time and
+the analysis could not resolve is not known to the redaction, and a snippet that
+cuts a value in two loses the partial word at its edge.
+
+**How big a report gets.** A report is bounded so that it takes seconds, not
+minutes. An appendix prints its first 1,500 rows; the 150 most severe findings
+get a detail table, and the rest, and every finding of a type with more than 150,
+are rows of up to six roll-up tables of 300 rows; the resolved-variables table
+prints 200 rows; and a combined report holds 30 analyses. Each says what it left
+out, and the exports hold everything. On this machine a 200 KB script takes about
+3 seconds, a 5 MB script about 3, and a report with a thousand findings about 20.
+A finished PDF is kept and served again until the analysis, your triage, the
+options or the tool change.
+
+**Exports.** *More exports* on a result page offers the report as one
+self-contained HTML file; the findings as Excel (Summary, Findings, Intel, ATT&CK,
+Transforms and Layers sheets, with frozen headers and filters) or CSV; the
+canonical JSON (exact values, evidence, findings with their role and confidence,
+layers, transforms, assessment, method and both texts); a list of indicators, raw
+or defanged; a STIX 2.1 bundle; a MISP event; and every layer as a text file in a
+zip. The same analysis gives the same bytes. A finding you marked false positive,
+a partial value and a rule's name are never exported as indicators, and a value
+the scanner doubts is marked doubtful in STIX and MISP and left out of the plain
+list. `--export-dir DIR` on the command line writes all of them.
 
 The dashboard and the command line share one engine and one database: a
 script analyzed in the terminal shows up in History, and a verdict recorded in
@@ -275,7 +319,9 @@ the browser appears in a report made later from the command line.
 python plaguardsv2-cli.py analyze <path|->     # a file, or '-' (or nothing) for stdin
     --pdf out.pdf                              # write a PDF report
     --json out.json                            # write the results as JSON
-    --redact-iocs                              # black out indicator values in the PDF
+    --redact-iocs                              # tokens for indicator values in the PDF; the key is written beside it
+    --exact-text                               # print the PDF's appendices as written, indicators live
+    --export-dir DIR                           # write the canonical JSON, STIX, MISP, indicator lists and layers
     --triage                                   # mark each finding interactively
     --no-intel                                 # skip all threat-intel providers
     --no-cache                                 # ignore the local threat-intel cache
@@ -493,10 +539,14 @@ flask --app plaguardsv2.PlagWeb run --debug
   not reach your terminal, and bidirectional or zero-width characters are
   written out (`<U+202E>`) in pages, reports and the command line, with a
   finding that flags them.
+- A redacted report holds **no indicator value**, only tokens; the key that maps
+  them back is kept apart from it. Defanged values and context snippets are
+  defanged in every report, and the appendices only print live text when you ask.
 - Reports are an **aid to investigation, not a verdict.** Deobfuscation is
   best effort and the transform log shows exactly what was done; threat-intel
-  results reflect the providers' data at the time of the lookup. Your triage
-  decision is the final call.
+  results reflect the providers' data at the time of the lookup. The assessment
+  adds up what was seen and says so. Your triage is recorded with your name and
+  the time, and your conclusion is printed as you wrote it.
 
 ## Troubleshooting
 

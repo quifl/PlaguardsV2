@@ -2,6 +2,47 @@
     one cannot drift apart. A macro sees nothing of the page it is called from, so each template hands it the
     data it prints (`s.attack_rows` in the combined report). -#}
 
+{% macro disclaimer(redact_iocs, exact_text) %}
+<table class="notice"><tr><td class="notice-c">
+  <span class="notice-band">IMPORTANT: READ BEFORE RELYING ON THIS DOCUMENT</span>
+
+  <table class="dclauses">
+    <tr>
+      <td class="dc-n">1.</td>
+      <td class="dc-t"><b>This report is an investigative aid, not a verdict.</b> It records what static analysis could determine about the submitted input. It does not establish that the sample is malicious, nor that it is safe. The assessment adds up what was seen and says so.</td>
+    </tr>
+    <tr>
+      <td class="dc-n">2.</td>
+      <td class="dc-t"><b>Nothing was executed.</b> Deobfuscation rewrites literal values only; no part of the input was run. Building this report made no network request. Threat-intelligence lookups, when they were switched on, were made when the analysis ran; the Method and limits page says whether they were, and when they last answered.</td>
+    </tr>
+    <tr>
+      <td class="dc-n">3.</td>
+      <td class="dc-t"><b>Deobfuscation is best-effort.</b> Techniques that depend on runtime state cannot be resolved statically. The transform log records exactly what was applied; anything not listed there was left untouched, and what could not be read is listed under Assessment.</td>
+    </tr>
+    <tr>
+      <td class="dc-n">4.</td>
+      <td class="dc-t"><b>Threat-intelligence results reflect third-party data at the time of the lookup</b> and may change without notice; each answer carries its time. Indicators that are reserved or non-routable are marked as such rather than being reported as clean.</td>
+    </tr>
+    <tr>
+      <td class="dc-n">5.</td>
+      <td class="dc-t"><b>Indicator values are defanged</b> (1[.]2[.]3[.]4, hxxp://) so that they cannot be clicked or resolved by accident. Refang them before use in any tooling.
+      {% if redact_iocs %}In this copy every indicator value is replaced by a token such as [REDACTED-URL-1]; the key that maps the tokens back is not part of this document.{% endif %}
+      {% if exact_text and not redact_iocs %}The appendices of this copy print the exact text of the input, indicators as written and live.{% endif %}</td>
+    </tr>
+    <tr>
+      <td class="dc-n">6.</td>
+      <td class="dc-t"><b>The analyst's triage is recorded as written.</b> Severity reflects the technique observed, not confirmed impact. A finding marked false positive is left out of the assessment and the ATT&amp;CK table; the analyst's conclusion, when there is one, is printed under Assessment.</td>
+    </tr>
+    <tr>
+      <td class="dc-n">7.</td>
+      <td class="dc-t"><b>This report is bounded.</b> The appendices print their first rows, the least severe findings are rows of roll-up tables, and the exports hold everything. Each place that is cut says so.</td>
+    </tr>
+  </table>
+
+  <span class="notice-foot">Issued by PlaguardsV2</span>
+</td></tr></table>
+{% endmacro %}
+
 {% macro findings_table(rows) %}
 <table class="grid">
   <tr>

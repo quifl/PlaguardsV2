@@ -111,7 +111,7 @@ ROLLUP_VALUE_CHARS = 60
 # values; each row costs a few milliseconds of layout in a PDF and a few hundred bytes in a page.
 RESOLVED_ROWS = 200
 # Change it when a template or the layout of a report changes: a render made before is not served after.
-RENDER_VERSION = "r4-1"
+RENDER_VERSION = "r4-2"
 # A combined report is laid out at about a second and a half for each analysis in it. More than this and the request
 # would outlast a worker, so the rest are left out and the cover says how many.
 COMBINED_MAX_ANALYSES = 30
