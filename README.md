@@ -136,10 +136,17 @@ concatenation, `-join` / `-split` / `-replace`, the `-f` format operator,
 `[char]` codes and arithmetic (`+ - * /`, `-bxor`), `$(...)` subexpressions,
 `[Text.Encoding]::*.GetString`, `[byte[]]` arrays, backticks, `[string]`
 casts, aliases (`iwr` becomes `Invoke-WebRequest`), typographic quotes and
-dashes, and variables traced through reassignments. `Invoke-Expression`,
+dashes, and variables traced through reassignments. Loops (`foreach`, `for`,
+`while`, `do`), `if`, `switch`, `try`, functions with positional parameters and
+hashtables are read under a budget, so a decoder written as a loop or a
+function gives its value (see [Limits of the interpreter](#limits-of-the-interpreter));
+a variable that one of several conditions sets holds a set of up to eight
+values, reported as conditional. `Invoke-Expression`,
 `[ScriptBlock]::Create` and nested `powershell -Command` calls become layers,
-and so does `cmd /c` (read as a batch command line), and a variable that holds
-a here-string and is run with `iex $s` or `$s | iex`.
+and so does `cmd /c` (read as a batch command line), a script block run by
+`Start-Job` or by `Invoke-Command` on another host, the command line given to WMI
+process creation, and a variable that holds a here-string and is run with
+`iex $s` or `$s | iex`.
 
 **Batch and cmd.** Read in cmd.exe's own parsing order: `%var%` expansion
 with substring (`%var:~start,len%`) and replace (`%var:str=repl%`) forms,
@@ -159,8 +166,9 @@ variable propagation. `eval`, `new Function`, `setTimeout` with a string, and
 `LCase` / `Trim`, Base64, line continuations, and variable propagation.
 `Execute`, `ExecuteGlobal` and `Eval` become layers.
 
-**Droppers.** A JScript or VBScript file that starts `powershell -enc ...`
-through `WScript.Shell` gets the PowerShell stage decoded as its own layer.
+**Droppers.** A JScript or VBScript file that starts `powershell -enc ...`,
+`cmd /c ...` or `mshta vbscript:...` through `WScript.Shell` `.Run` or `.Exec`
+gets that stage as its own layer.
 
 **Logs and raw data.** A line that is entirely a Base64 blob or a list of
 character codes is decoded in place.
@@ -171,6 +179,29 @@ binary, URL and HTML-entity encoding, escapes, quoted-printable,
 gzip/zlib/deflate/bzip2/LZMA, UTF-16, single-byte XOR, ROT13/47 and reversal,
 combined up to four steps deep. Every step is a real CyberChef operation, so
 each recipe opens in CyberChef unchanged.
+
+### Limits of the interpreter
+
+Loops, functions and tables are read, not run: the reader uses the evaluator's
+own string, number and array operations and nothing else, and a value it
+reports is one PowerShell would produce. It gives up on a statement whole, and
+the variables that statement could have written are forgotten, when it meets a
+condition or a collection it cannot read (a command's output, a variable that
+is not known), `throw`, `exit`, a label, a write into an array or table (they
+may be shared with another name), a variable written with `$script:` or
+`$global:`, code that is not shown (`Invoke-Expression` of something unread,
+dot-sourcing), an alias or the function drive, a function with a typed or
+defaulted parameter, a call with named arguments or a pipeline, or a `switch`
+over a value it does not know. A budget (200,000 steps, 100,000 rounds of a
+loop, 32 nested calls, two seconds for a layer) stops a loop that does not end:
+the variable is then unknown, and a loop that takes close to two seconds may
+finish on a faster machine than on a slow one. The call to a function is read
+the way PowerShell reads a command line (`f $x+1` passes the text `5+1`), so
+only plain arguments are followed.
+
+A value reported as **conditional** is one of up to eight that a condition the
+script does not decide could give; the others are listed beside it. It is a
+lead, not a statement about what the script does.
 
 ### Indicators it finds
 

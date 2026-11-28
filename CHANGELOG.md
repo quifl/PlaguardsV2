@@ -69,6 +69,56 @@ agrees on 10,453, declines 1,947, and is wrong on none.
 - **The resolved-variables table and the readable script agree**: both come
   from the same evaluator.
 
+### Engine: loops, functions, tables and conditions
+
+A decoder written as a loop, a function or a table used to leave its variable
+unknown. A bounded reader of PowerShell control flow (200,000 steps, 100,000
+loop rounds, 32 calls deep, two seconds for a layer) now runs `foreach`, `for`,
+`while`, `do` with `while` or `until`, `if` with `elseif` and `else`, `break`,
+`continue`, `switch`, `try` with `catch` and `finally`, and functions with
+positional parameters and `return`, over the evaluator's own operations. It
+never runs the script. What it cannot follow is given up whole and forgotten,
+as before: a condition or collection it cannot read, `throw`, `exit`, a label,
+a write into an array or table, a scope modifier, code that is not shown, an
+alias or the function drive that may rebind a command name.
+
+- **The value is written where the script reads it.** After `foreach ($c in
+  $e) { $s += [char]($c - 1) }`, `Invoke-WebRequest $s` reads
+  `Invoke-WebRequest 'http://...'`, and `iex $s` opens the decoded code as a
+  stage. Only a value a loop, a function or a table built is written in, only
+  where a name is read (never where it is written or bound), and the record
+  says which pass did it (`ps.interpret`, confidence 0.9).
+- **Several possible values are kept, up to eight.** When a condition the
+  script does not decide picks one of several assignments (`if ($env:MODE) {
+  $p = '/a' } else { $p = '/b' }`, a `try` and its `catch`, a `switch` over one
+  of several values), the variable holds a set, and a value that only the set
+  gives is reported with the mark **conditional**: on the page, in the
+  reports, in the canonical JSON, and as a note in STIX and MISP. One path that
+  leaves the variable unknown makes it unknown. A value the script also writes
+  out, or resolves to, is not conditional.
+- **Arrays and tables are shared objects.** Changing one in place now forgets
+  every name that reaches it, and a script that changes an object through a
+  parameter or a loop variable believes no array or table.
+- **The library the evaluator knows grew.** Hashtable values (`$h.a`,
+  `$h['b']`; a key wins over a member of the same name, as on Windows
+  PowerShell 5.1), `[string]::Format`, `[string]::new` for a character and a
+  count, `[string]::IsNullOrEmpty`, one array as the argument list of `Format`
+  and `Concat`, and `[Text.Encoding]::UTF8.GetBytes` and its siblings.
+- **More handoffs.** A script block that runs elsewhere (`Start-Job`,
+  `Start-ThreadJob`, and `Invoke-Command` with a computer, a session or
+  `-AsJob`) is a stage of its own with a scope of its own. The command line
+  given to WMI process creation (`Invoke-WmiMethod`, `Invoke-CimMethod`,
+  `[wmiclass]'Win32_Process'.Create`), to `Start-Process cmd -ArgumentList` and
+  to `WScript.Shell` `.Run` and `.Exec` in JScript and VBScript is read as a
+  batch stage when it starts with `cmd /c`, and as a script when it starts with
+  `mshta vbscript:` or `mshta javascript:`. `forfiles /c "command"` is a batch
+  stage. A string that only mentions `cmd /c` is handed to nothing.
+- **Held to real PowerShell.** The engine is now held to 16,760 generated
+  expressions, statement lists, loop, function and table programs and
+  condition programs that Windows PowerShell 5.1 answered: wrong on none.
+  Where PowerShell disagreed with a first guess the engine was changed, not the
+  test (`switch ($true) { 1 {...} }` does not match 1; a key wins over `Count`).
+
 ### Indicators: a shape is not enough
 
 Measured on 50 scripts that ship with Windows: 65 "domains", 42 of them
