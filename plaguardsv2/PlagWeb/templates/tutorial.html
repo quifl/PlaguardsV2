@@ -143,9 +143,10 @@
     <li>Submitting more than one file? <strong>Separate reports</strong> gives one PDF each
       and lands on History with the batch already selected; <strong>Combined report</strong>
       returns a single document covering all of them.</li>
-    <li>Leave <strong>Skip threat-intel lookups</strong> unticked and every indicator
-      found is checked automatically, and every address located. Tick it only when
-      you're offline or have no keys. Deobfuscation and extraction still run.</li>
+    <li>Leave <strong>Skip threat-intel lookups</strong> unticked and the indicators found
+      are checked and the addresses located, after the analysis is saved. Tick it only when
+      you're offline or have no keys. Deobfuscation and extraction still run, and nothing
+      leaves this computer.</li>
     <li>Click <strong>Analyze</strong>. One file opens its result page; several files
       (or a zip) are each analyzed separately and you land on History.</li>
   </ol>
@@ -261,20 +262,25 @@
       <div class="card-body">
   <ol>
     <li>Indicators are checked against whichever of the seven providers you've configured
-      under Settings.</li>
+      under Settings. The result page opens before the answers are in; it says the lookups are
+      running and reloads itself when they are done.</li>
+    <li>One analysis gets a budget of time and lookups. If it runs out, the indicators left are
+      marked <em>not checked</em> and <strong>Check remaining</strong> asks for them.
+      <strong>Refresh lookups</strong> asks for everything again.</li>
     <li>Each finding shows <strong>one headline verdict</strong>; open <strong>details</strong>
       for the per-provider breakdown. <strong>Click any row</strong> to open that provider's own
       page for the indicator in a new tab.</li>
-    <li>Reserved or non-routable values are marked <em>Not applicable</em> with the reason,
-      instead of being queried pointlessly. So are values the scanner doubts are indicators
-      at all, and a URL with a part the script fills in at run time.</li>
+    <li>Private and reserved addresses, internal names, values the scanner doubts are
+      indicators at all, and a URL with a part the script fills in at run time are marked
+      <em>Not applicable</em> with the reason, and never sent. A URL goes out without its
+      query string and credentials unless Settings &rarr; <strong>Lookups</strong> says
+      otherwise. The analysed file and any file decoded from it are looked up by hash.</li>
     <li>Results are cached locally, so re-running the same sample doesn't spend your quota
       twice. <span class="mono">--no-cache</span> on the CLI bypasses that.</li>
   </ol>
-  <p class="why">A documentation IP or a <span class="mono">.invalid</span> domain can never
-  have a reputation. Querying them wastes rate-limited quota and returns confusing HTTP
-  errors, so they are ruled out up front, but anything a provider will genuinely
-  answer for is still asked.</p>
+  <p class="why">A provider learns whatever it is asked. A private address tells it about the
+  inside of your network, and a token in a URL's query string is a secret of whoever the
+  script was written against. Neither can have a reputation either, so they stay here.</p>
   <div class="pocolo-actions">
     <a class="link-chip" href="#" data-start-tour="threatintel"><i class="bi bi-play-circle"></i> Show me this</a>
   </div>
@@ -297,7 +303,9 @@
       identical without it.</li>
     <li><strong>Who runs it</strong>. ASN, organization and network, plus the
       country the block is <em>registered</em> in when that differs from where it sits.</li>
-    <li><strong>Also recorded</strong>. Time zone and reverse DNS.</li>
+    <li><strong>Also recorded</strong>. Time zone, and the host name of the address
+      (reverse DNS) if you turn that on under Settings &rarr; <strong>Lookups</strong>. It is
+      off by default: the question goes to the name server of whoever holds the address.</li>
     <li>Each address is categorized too (public, private, documentation,
       loopback), so a reserved address is never shown as a real location.</li>
     <li>Point Settings &rarr; <strong>Geolocation Databases</strong> at a MaxMind
@@ -395,6 +403,9 @@
       any mix and they are merged into one record per address. Each field says whether a
       database was found at its path, and the section has step-by-step instructions for
       getting them.</li>
+    <li><strong>Lookups</strong>. What a URL is sent as (without its query string and
+      credentials, whole, or only its host), name endings that must never be sent, and whether
+      to ask for the host name of each address.</li>
     <li><strong>CyberChef (offline)</strong>. Whether the local CyberChef is installed,
       with a link to open it, or the one command that installs it. It opens on its own
       address, <span class="mono">127.0.0.1</span>, which is why the dashboard itself
@@ -432,6 +443,8 @@
       <span class="mono">--redact-iocs</span> produces the redacted copy.</li>
     <li><span class="mono">--no-intel</span>, <span class="mono">--no-cache</span> and
       <span class="mono">--no-store</span> control lookups and persistence;
+      <span class="mono">--intel-budget</span> and <span class="mono">--intel-max</span> bound
+      the lookups;
       <span class="mono">--triage</span> walks you through the findings interactively.</li>
   </ol>
   <p class="why">The CLI and the web UI share one database, so anything you analyze from a

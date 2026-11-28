@@ -189,6 +189,14 @@ each recipe opens in CyberChef unchanged.
 - Signatures for download cradles, in-memory execution, living-off-the-land
   binaries, persistence, AMSI references and hidden windows, each tagged with
   its MITRE ATT&CK technique.
+- The SHA-256 of the analysed file as it arrived, and of every file the script
+  carries: an executable, archive or document written as Base64 (also wrapped
+  over several lines), hex or a list of byte values, also compressed. A file
+  counts only when it is whole: its header is known and its structure ends
+  where it says (a PE's sections inside the bytes, an archive's end record), so
+  a piece of a payload that a script splits over several strings gets no hash,
+  rather than one that matches nothing. Providers are asked about these
+  hashes; the files themselves are never sent anywhere.
 - For a signed script, one finding with the signer, issuer, serial number,
   validity and time stamp its Authenticode block states. The block is left out
   of every other scan. PlaguardsV2 reads the certificate; it does not verify
@@ -241,16 +249,19 @@ A URL with a part the script fills in at run time (`http://$server/x`,
 | Page | What you do there |
 |---|---|
 | **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .txt .vbs .js .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission; a pasted script can be up to 5 MB, too). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
-| **Result** | The readable script (every layer under its own header, with a table of layers), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel and triage buttons on the right. Mark each finding Confirmed Threat, False Positive or Unknown, one at a time or all at once. Export the findings as PDF, Excel or CSV. |
+| **Result** | The readable script (every layer under its own header, with a table of layers), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel and triage buttons on the right. The page opens as soon as the script is read; threat-intel answers arrive while it is open, and it reloads itself when they are in. Mark each finding Confirmed Threat, False Positive or Unknown, one at a time or all at once. Export the findings as PDF, Excel or CSV. |
 | **History** | Past analyses, newest first, with completion time, duration and status. A batch upload is one entry you can expand. Select rows to export a zip of PDFs, build one combined report, or delete them. How many analyses are kept is set in Settings. |
 | **Tutorial** | Every page explained, plus a guided tour of the app. |
-| **Settings** | API keys, the three GeoLite2 database paths, the offline CyberChef status, how much history to keep, the analyst name printed on reports, the UTC offset for timestamps, and a button that clears stored history. |
+| **Settings** | API keys, what providers are told (Lookups), the three GeoLite2 database paths, the offline CyberChef status, how much history to keep, the analyst name printed on reports, the UTC offset for timestamps, and a button that clears stored history. |
 
 **Reports.** The PDF has a cover, clickable contents with page numbers, a
 disclaimer, a summary with charts, the findings table and detail, the
 transform log, resolved variables, and both scripts in full. When the input
 had more than one layer, it also has a "Layers of the input" section, and the
-Excel file a Layers sheet. Indicators are defanged everywhere so nothing in a
+Excel file a Layers sheet. The summary gives the SHA-256, SHA-1 and MD5 of the
+input as it arrived, its size and encoding; a pasted script, which has no file,
+is hashed as the text the form sent and the report says so. Each provider
+answer carries the time it was given. Indicators are defanged everywhere so nothing in a
 report is clickable, and you can redact them before sharing. Severity
 describes the technique observed, not confirmed impact.
 
@@ -268,6 +279,8 @@ python plaguardsv2-cli.py analyze <path|->     # a file, or '-' (or nothing) for
     --triage                                   # mark each finding interactively
     --no-intel                                 # skip all threat-intel providers
     --no-cache                                 # ignore the local threat-intel cache
+    --intel-budget SECONDS                     # stop the lookups after this long (default: no limit)
+    --intel-max N                              # send each provider at most N values (default: no limit)
     --no-store                                 # don't save this analysis
     --db-path FILE                             # use a different database file
     --explain                                  # print the layer tree and its provenance JSON
@@ -305,12 +318,51 @@ skipped and its result is labelled `not_checked`.
 Providers are queried in parallel, one request at a time each, so every
 provider's rate limit is respected. VirusTotal's free tier allows 4 requests a
 minute; with a premium key, set `VT_REQUESTS_PER_MINUTE` in `.env`. Answers are
-cached for a day, so analyzing a sample again costs no quota. Reserved and
-private addresses are marked *not applicable* instead of being looked up.
-So are URL templates, findings of low confidence (a 32-character hex run next
-to the word `key`, for example), onion names, and URLs of a scheme other than
-`http`, `https` and `ftp`; the host of such a URL is still looked up as a domain
-or an address.
+cached for a day, so analyzing a sample again costs no quota, and every answer
+keeps the time it was given: reports print it as "as of". A provider that
+answers 429 or 5xx is asked again twice, after one and then two seconds.
+
+Each finding gets one headline from its answers, the same in the dashboard,
+the PDF, the spreadsheet, the CSV, the command line and the JSON. Any source
+saying malicious makes it *Malicious*, then any saying suspicious makes it
+*Suspicious*. *Clean* needs two sources that say clean and none that says
+worse; one clean answer alone reads *One source says clean*. A failed lookup
+never decides a headline while another source answered, and the note says how
+many sources were checked and how many failed. VirusTotal counts as malicious
+when three engines or more say so, and as suspicious with one or two.
+
+#### What providers are told
+
+| Value | What is sent |
+|---|---|
+| A URL | Without its user name, password, query string and fragment, by default. **Settings → Lookups** can send the whole URL, or only the host. |
+| A private, loopback, link-local, reserved or documentation address | Nothing, also when it is the host of a URL. |
+| A name ending in `.corp`, `.intranet`, `.localdomain`, `.private`, `.arpa`, `.mail`, or a suffix you list in Settings | Nothing. |
+| A URL template (`http://$server/x`), a value the scanner doubts (low confidence), an onion name, a URL of a scheme other than `http`, `https` and `ftp` | Nothing. The host of such a URL is still looked up as a domain or an address. |
+| The analysed file, a file decoded from it | Its SHA-256 only. A file is never uploaded. |
+
+The run notes of every analysis say how many values each provider was sent.
+
+#### Lookups in the dashboard
+
+The dashboard saves an analysis as soon as the script is read and looks its
+indicators up afterwards, so a slow provider can no longer cost the analysis.
+The result page says the lookups are running and reloads when they are done.
+One analysis is enriched at a time, across every worker process, which also
+keeps VirusTotal's quota one quota. A job whose process stopped is taken up
+again when the dashboard next runs.
+
+| Setting (env var or `.env`) | Default | What it does |
+|---|---|---|
+| `PLAGUARDSV2_INTEL_BUDGET_SECONDS` | 120 | Time the lookups of one analysis may take. At VirusTotal's free rate that is about eight values. |
+| `PLAGUARDSV2_INTEL_MAX` | 40 | Values one provider is sent for one analysis. |
+
+When a budget ends first, the surest indicators and those the script visibly
+uses have been asked first, the rest are marked *not checked* with the reason,
+and **Check remaining** on the result page asks for them. **Refresh lookups**
+asks for everything again. `0` turns a budget off. The command line looks
+indicators up within the run, with no budget unless you pass `--intel-budget`
+or `--intel-max`.
 
 > [!WARNING]
 > Keys are stored in the local SQLite database on the machine running
@@ -319,7 +371,12 @@ or an address.
 ### IP geolocation
 
 Each address gets its country, region, city, coordinates with an accuracy
-radius, ASN and network operator, time zone and reverse DNS. Local MaxMind
+radius, ASN and network operator and time zone, and, if you turn it on in
+**Settings → Lookups**, its host name (reverse DNS). Reverse DNS is off by
+default: the question goes to the name server of whoever holds the address,
+which may be the author of the sample. An address is located when the
+analysis's lookups run, and the record is stored with it: reports and exports
+print that record and ask no one. Local MaxMind
 GeoLite2 databases are preferred because the lookup never leaves your machine.
 In **Settings → Geolocation Databases**, fill in any of City, Country and ASN
 with a `.mmdb` file, a folder, or MaxMind's `.tar.gz` download (it is unpacked
@@ -419,8 +476,12 @@ flask --app plaguardsv2.PlagWeb run --debug
 
 - Submitted scripts are **never executed or evaluated**. The engine only
   rewrites literal text.
-- **Script content never leaves your machine.** Only an indicator value is
-  sent, and only to providers you configured.
+- **Script content never leaves your machine.** Only indicator values are
+  sent, only to providers you configured, and only those the lookup policy
+  allows (see *What providers are told*). Files are looked up by hash.
+- With lookups skipped, an analysis makes no DNS query, socket connection or
+  HTTP request, and neither does building its page, report, CSV or
+  spreadsheet. Reverse DNS stays off unless you turn it on.
 - Deobfuscation, indicator matching, storage and PDF generation work
   **fully offline**.
 - The optional CyberChef is a local copy served by PlaguardsV2, never the

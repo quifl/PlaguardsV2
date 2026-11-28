@@ -122,6 +122,58 @@ Changed on purpose: a hex run with no hash word near it is no longer a
 *partial hash*, and a registry key that is only read is no longer medium
 severity.
 
+### Lookups: stored first, asked about with care
+
+- **An analysis is saved before its indicators are looked up.** Lookups ran
+  inside the upload request, so some twenty uncached indicators at
+  VirusTotal's free rate outlasted the worker timeout and the analysis was
+  lost. The result page now opens at once and fills in the answers when they
+  arrive. One analysis is enriched at a time across worker processes, which
+  also keeps VirusTotal's rate limit one limit (it used to double with two
+  gunicorn workers). Opening a new database from several threads or
+  processes at once (the job thread and the first request, two workers) no
+  longer fails on the write-ahead-log switch or on a column the other
+  connection added first. A budget per analysis (120 seconds, 40 values per
+  provider) marks the rest *not checked*; **Check remaining** asks for them.
+  The command line keeps its lookups in the run and gains `--intel-budget` and
+  `--intel-max`.
+- **What a provider is told is a setting.** A URL goes out without its
+  credentials, query string and fragment unless **Settings → Lookups** says
+  otherwise. Private, loopback and documentation addresses and internal names
+  are never sent; they used to be looked up "with a note". This holds however
+  the value is spelled: a private address written as `http://0xC0.0xA8.0x01.0x01/`,
+  `http://127.1/` or `::ffff:10.0.0.1`, carrier-grade NAT space (`100.64.0.0/10`)
+  and an internal name followed by `#` or a backslash are all kept here. The run
+  notes count the values each provider was sent.
+- **Reverse DNS is off by default**, and building a report, a CSV or a
+  spreadsheet asks no one: locations are found once, when the lookups run, and
+  stored with the analysis. Every public address used to get a PTR query on
+  each report, also when lookups had been skipped.
+- **One headline per finding.** For the same answers the PDF said *Clean* and
+  the spreadsheet *unknown*. All outputs now share one summary: *Clean* needs
+  two sources, and the note says how many were checked and how many failed.
+  One or two VirusTotal engines make a value suspicious, not malicious.
+- **Lookup hygiene.** A 429 or 5xx is retried with backoff; a cached URL keeps
+  the case of its path and query, so `/AbC` no longer answers for `/abc`; every
+  answer keeps the time it was given and reports print it.
+
+### Evidence
+
+- **The input hash is the hash of the file.** Reports hashed the decoded text
+  re-encoded as UTF-8, which differs from the file for every UTF-16 script and
+  every file with a byte-order mark. Uploads, archive entries, files and stdin
+  given to the command line are now hashed as their bytes arrive, and the
+  report prints SHA-256, SHA-1, MD5, size and encoding. A paste is hashed as
+  the text the form sent and labelled so; a stored analysis from before says
+  its hash is of the decoded text.
+- **The file's own hash and the hashes of files it carries are looked up.**
+  A whole executable, archive or document written into a script as Base64
+  (also wrapped over lines), hex or a list of byte values, also compressed,
+  becomes a *Payload SHA-256* finding; a truncated copy or a first piece of a
+  payload split over strings gets none, since its hash would match no file;
+  the analysed file gets a *Sample SHA-256* finding. Providers are asked about
+  the hashes only.
+
 ### Security
 
 - **The dashboard listens on this computer only, unless you say otherwise.**
