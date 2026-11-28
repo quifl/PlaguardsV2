@@ -12,10 +12,25 @@ import sqlite3
 import time
 from itertools import accumulate
 
-from . import (PlagBinding, PlagConfig, PlagDeobfus, PlagEncode, PlagEnrich, PlagEval, PlagGrep, PlagIngredients, PlagJobs,
-               PlagLayered, PlagRouter, PlagTrace)
-from . import PlagStore
+from .. import __version__
+from . import (
+    PlagBinding,
+    PlagConfig,
+    PlagDeobfus,
+    PlagEncode,
+    PlagEnrich,
+    PlagEval,
+    PlagEvidence,
+    PlagGrep,
+    PlagIngredients,
+    PlagJobs,
+    PlagLayered,
+    PlagRouter,
+    PlagStore,
+    PlagTrace,
+)
 from .PlagArtifact import DEFAULT_LIMITS, Lang
+from .PlagRules import RULES_VERSION
 
 PIPELINES = ("layered", "legacy")
 # Layered since its Phase 1 exit criteria passed; "legacy" remains selectable
@@ -377,8 +392,12 @@ def run_analysis(
     defer_intel: bool = False,
     intel_budget_seconds: float | None = None,
     intel_max: int | None = None,
+    evidence: dict | None = None,
 ) -> dict:
     """Deobfuscate, extract, look up and store one script.
+
+    `evidence` is what PlagEvidence says about the bytes `text` was decoded from (their hashes, size,
+    encoding); without it only the text is known, and the record says the hash is the text's.
 
     `defer_intel` (the dashboard) stores the analysis as soon as extraction ends and queues its lookups
     as a job (PlagJobs): the caller gets the stored analysis at once and the answers arrive on it later.
@@ -448,6 +467,10 @@ def run_analysis(
         geo = outcome.geo
         enrich_status = outcome.status
 
+    evidence = dict(evidence) if evidence else PlagEvidence.of_text(text)
+    evidence.update(tool_version=__version__, rules_version=RULES_VERSION,
+                    intel_mode=PlagEnrich.mode(conn, skip_intel, deferred))
+
     # Stops before the database write: persistence time (disk I/O, WAL
     # checkpoints) would make the engine's own cost noisy.
     duration_ms = (time.perf_counter() - perf_start) * 1000
@@ -474,6 +497,7 @@ def run_analysis(
             pipeline=pipeline,
             layers_json=json.dumps(layers) if layers else "",
             enrich_status=enrich_status,
+            evidence=evidence,
         )
         # Where the addresses were when this ran: reports and exports print the stored record.
         PlagStore.save_geo(conn, analysis_id, geo)
@@ -494,6 +518,7 @@ def run_analysis(
         "revealed_strings": found.revealed,
         "geo": geo,
         "enrich_status": enrich_status,
+        "evidence": evidence,
         "truncated": deob.truncated,
         "findings": findings,
         "started_at": started_at,
@@ -544,6 +569,7 @@ def run_batch_analysis(
         created = [
             run_analysis(text, filename=name, skip_intel=skip_intel, conn=conn,
                         use_cache=use_cache, source_kind="file", defer_intel=defer_intel,
+                        evidence=getattr(text, "evidence", None),
                         max_run_seconds=_file_budget(max_run_seconds, request_budget_s, 0.0))["id"]
             for name, text in batch
         ]
@@ -564,6 +590,7 @@ def run_batch_analysis(
             if request_budget_s is not None and elapsed >= request_budget_s:
                 PlagStore.save_skipped_analysis(
                     conn, filename=name, source_kind="file", batch_id=batch_id, started_at=file_started_at,
+                    evidence=getattr(text, "evidence", None),
                     reason=f"not started: the upload's {request_budget_s:g}-second time budget was spent "
                            f"after {len(created_ids) + failed_count} file(s). Upload it again, alone or in a "
                            f"smaller batch.")
@@ -574,6 +601,7 @@ def run_batch_analysis(
                     text, filename=name, skip_intel=skip_intel, conn=conn,
                     use_cache=use_cache, source_kind="file",
                     batch_id=batch_id, prune=False, defer_intel=defer_intel,
+                    evidence=getattr(text, "evidence", None),
                     max_run_seconds=_file_budget(max_run_seconds, request_budget_s, elapsed),
                 )
                 created_ids.append(result["id"])
@@ -584,6 +612,7 @@ def run_batch_analysis(
                     batch_id=batch_id, started_at=file_started_at,
                     completed_at=time.time(),
                     duration_ms=(time.perf_counter() - file_perf_start) * 1000,
+                    evidence=getattr(text, "evidence", None),
                 )
     except BaseException:
         cancelled = True

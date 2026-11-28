@@ -5,10 +5,36 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from flask import Flask, Response, flash, g, jsonify, redirect, render_template, request, url_for
+from flask import (
+    Flask,
+    Response,
+    flash,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    url_for,
+)
 
-from ..GuardModules import PlagBatch, PlagConfig, PlagEngine, PlagFilter, PlagGrep, PlagIntel, PlagReport
-from ..GuardModules import PlagGeo, PlagJobs, PlagLinks, PlagMagic, PlagSanitize, PlagScope, PlagStore, PlagTable
+from ..GuardModules import (
+    PlagBatch,
+    PlagConfig,
+    PlagEngine,
+    PlagEvidence,
+    PlagFilter,
+    PlagGeo,
+    PlagGrep,
+    PlagIntel,
+    PlagJobs,
+    PlagLinks,
+    PlagMagic,
+    PlagReport,
+    PlagSanitize,
+    PlagScope,
+    PlagStore,
+    PlagTable,
+)
 from . import cyberchef, security
 
 VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
@@ -222,6 +248,7 @@ def create_app(db_path: str | None = None) -> Flask:
         result = PlagEngine.run_analysis(
             text, filename="pasted-script", skip_intel=skip_intel, conn=conn,
             source_kind="pasted", max_run_seconds=PlagConfig.web_max_run_seconds(), defer_intel=True,
+            evidence=PlagEvidence.of_text(text, PlagEvidence.BASIS_PASTE),
         )
         PlagJobs.kick(app.config["DB_PATH"])
         return redirect(url_for("view_analysis", analysis_id=result["id"]))
@@ -236,9 +263,11 @@ def create_app(db_path: str | None = None) -> Flask:
             return redirect(url_for("index"))
 
         conn = get_db()
+        received = PlagEvidence.receive(sample.read_bytes())
         result = PlagEngine.run_analysis(
-            sample.read_text(encoding="utf-8", errors="replace"),
+            received,
             filename="example-analysis.ps1",
+            evidence=received.evidence,
             # The IOC check is part of an analysis, so the demo runs it too;
             # ?intel=0 opts out for an offline walkthrough.
             skip_intel=request.args.get("intel", "1") == "0",
@@ -331,6 +360,7 @@ def create_app(db_path: str | None = None) -> Flask:
             run_notes=PlagReport._status_entries(data.get("pass_log") or []),
             layer_rows=PlagReport.layer_rows(data.get("layers"), data["findings"]),
             layer_notes=PlagReport.layer_notes(data.get("layers")),
+            evidence_label=PlagEvidence.label(data.get("evidence")),
         )
 
     @app.route("/analysis/<int:analysis_id>/status")

@@ -111,6 +111,18 @@ CREATE TABLE IF NOT EXISTS settings (
 """
 
 
+EVIDENCE_COLUMNS = (
+    ("sha256", "TEXT NOT NULL DEFAULT ''"), ("sha1", "TEXT NOT NULL DEFAULT ''"), ("md5", "TEXT NOT NULL DEFAULT ''"),
+    ("size_bytes", "INTEGER"), ("encoding", "TEXT NOT NULL DEFAULT ''"), ("evidence_basis", "TEXT NOT NULL DEFAULT ''"),
+    ("tool_version", "TEXT NOT NULL DEFAULT ''"), ("rules_version", "TEXT NOT NULL DEFAULT ''"),
+    ("intel_mode", "TEXT NOT NULL DEFAULT ''"),
+)
+# analysis["evidence"] key -> column
+_EVIDENCE_KEYS = {"sha256": "sha256", "sha1": "sha1", "md5": "md5", "size_bytes": "size_bytes",
+                  "encoding": "encoding", "basis": "evidence_basis", "tool_version": "tool_version",
+                  "rules_version": "rules_version", "intel_mode": "intel_mode"}
+
+
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
     """Add a column to an existing table if it isn't there yet. SCHEMA uses
     CREATE TABLE IF NOT EXISTS, so databases created by an earlier version
@@ -164,6 +176,11 @@ def get_conn(db_path: Path | str | None = None) -> sqlite3.Connection:
     # Where the lookups of an analysis stand: '' (ran with the analysis, or a row older than this column),
     # skipped, queued, running, done, partial (the budget ended first) or failed.
     _ensure_column(conn, "analyses", "enrich_status", "TEXT NOT NULL DEFAULT ''")
+    # Evidence (round 4, D7): the hashes of the bytes that arrived, what they were, and what produced the
+    # analysis. Rows from before have none, and a report says it only has the hash of the decoded text.
+    for column, ddl in EVIDENCE_COLUMNS:
+        _ensure_column(conn, "analyses", column, ddl)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analyses_sha256 ON analyses (sha256)")
     conn.commit()
     return conn
 
@@ -185,20 +202,23 @@ def save_analysis(conn: sqlite3.Connection, filename: str, original_text: str,
                    batch_id: int | None = None, status: str = "completed",
                    started_at: float | None = None, completed_at: float | None = None,
                    duration_ms: float | None = None, pipeline: str = "legacy",
-                   layers_json: str = "", enrich_status: str = "") -> int:
+                   layers_json: str = "", enrich_status: str = "", evidence: dict | None = None) -> int:
     now = time.time()
+    evidence = evidence or {}
+    columns = list(_EVIDENCE_KEYS.values())
     cur = conn.execute(
         "INSERT INTO analyses (created_at, filename, source_kind, original_text, "
         "deobfuscated_text, deobfuscated_raw, pass_log, resolved_vars, truncated, "
-        "batch_id, status, started_at, completed_at, duration_ms, pipeline, layers_json, enrich_status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "batch_id, status, started_at, completed_at, duration_ms, pipeline, layers_json, enrich_status, "
+        + ", ".join(columns) + ") VALUES (" + ", ".join(["?"] * (17 + len(columns))) + ")",
         (now, filename, source_kind, original_text, deobfuscated_text,
          deobfuscated_raw or deobfuscated_text, json.dumps(pass_log),
          json.dumps(resolved_vars or {}), int(truncated),
          batch_id, status,
          started_at if started_at is not None else now,
          completed_at if completed_at is not None else now,
-         duration_ms, pipeline, layers_json or "", enrich_status),
+         duration_ms, pipeline, layers_json or "", enrich_status,
+         *[evidence.get(key) if key == "size_bytes" else (evidence.get(key) or "") for key in _EVIDENCE_KEYS]),
     )
     analysis_id = cur.lastrowid
     for f in findings:
@@ -228,7 +248,7 @@ def save_failed_analysis(conn: sqlite3.Connection, filename: str, error: str,
                           source_kind: str = "file", batch_id: int | None = None,
                           started_at: float | None = None,
                           completed_at: float | None = None,
-                          duration_ms: float | None = None) -> int:
+                          duration_ms: float | None = None, evidence: dict | None = None) -> int:
     """Persist a placeholder row for a file that raised during analysis.
 
     Reuses save_analysis's own INSERT rather than a parallel one, so a failed
@@ -240,20 +260,21 @@ def save_failed_analysis(conn: sqlite3.Connection, filename: str, error: str,
         conn, filename, original_text="", deobfuscated_text="",
         pass_log=[f"Analysis failed: {error}"], truncated=False, findings=[],
         source_kind=source_kind, batch_id=batch_id, status="failed",
-        started_at=started_at, completed_at=completed_at, duration_ms=duration_ms,
+        started_at=started_at, completed_at=completed_at, duration_ms=duration_ms, evidence=evidence,
     )
 
 
 def save_skipped_analysis(conn: sqlite3.Connection, filename: str, reason: str,
                           source_kind: str = "file", batch_id: int | None = None,
-                          started_at: float | None = None) -> int:
+                          started_at: float | None = None,
+                          evidence: dict | None = None) -> int:
     """Persist a placeholder row for a file a batch never started, so History
     lists it with its reason instead of silently dropping it."""
     return save_analysis(
         conn, filename, original_text="", deobfuscated_text="",
         pass_log=[f"Skipped: {reason}"], truncated=False, findings=[],
         source_kind=source_kind, batch_id=batch_id, status="skipped",
-        started_at=started_at, completed_at=started_at, duration_ms=0.0,
+        started_at=started_at, completed_at=started_at, duration_ms=0.0, evidence=evidence,
     )
 
 
@@ -268,6 +289,8 @@ def get_analysis(conn: sqlite3.Connection, analysis_id: int) -> dict | None:
     # read `original`/`deobfuscated` and would render empty bodies otherwise.
     analysis["original"] = analysis["original_text"]
     analysis["deobfuscated"] = analysis["deobfuscated_text"]
+    analysis["evidence"] = ({key: analysis.get(column) for key, column in _EVIDENCE_KEYS.items()}
+                            if analysis.get("sha256") else None)
     # Rows written before this column existed only have the formatted text.
     analysis["deobfuscated_raw"] = (
         analysis.get("deobfuscated_raw") or analysis["deobfuscated_text"]

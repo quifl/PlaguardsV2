@@ -8,7 +8,15 @@ import sys
 
 import click
 
-from .GuardModules import PlagConfig, PlagEncode, PlagEngine, PlagReport, PlagSanitize, PlagStore, PlagVerdict
+from .GuardModules import (
+    PlagConfig,
+    PlagEngine,
+    PlagEvidence,
+    PlagReport,
+    PlagSanitize,
+    PlagStore,
+    PlagVerdict,
+)
 
 SEVERITY_COLOR = {"high": "red", "medium": "yellow", "low": "green", "info": "white"}
 VERDICT_COLOR = {
@@ -60,15 +68,20 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
     if (max_depth is not None or explain or time_budget is not None) and pipeline != "layered":
         raise click.UsageError("--max-depth, --time-budget and --explain need the layered pipeline")
 
+    # The bytes are hashed as they arrive (PlagEvidence), then decoded honouring their byte-order mark.
     if path and path != "-":
         with open(path, "rb") as fh:
-            text = PlagEncode.decode_script(fh.read())
+            text = PlagEvidence.receive(fh.read())
         # The name only: a full path would put the analyst's folder layout on the report cover.
         filename = os.path.basename(path)
     else:
         # Bytes, decoded like a file: `analyze - < script.ps1` may well be UTF-16.
         stream = getattr(sys.stdin, "buffer", None)
-        text = PlagEncode.decode_script(stream.read()) if stream is not None else sys.stdin.read()
+        if stream is not None:
+            text = PlagEvidence.receive(stream.read())
+        else:
+            plain = sys.stdin.read()
+            text = PlagEvidence.Received(plain, PlagEvidence.of_text(plain))
         filename = "stdin"
 
     conn = None
@@ -86,6 +99,7 @@ def analyze(path, no_intel, no_cache, no_store, triage, pdf_path, json_path, red
         max_run_seconds=time_budget,
         intel_budget_seconds=intel_budget,
         intel_max=intel_max,
+        evidence=text.evidence,
     )
 
     _print_summary(result)

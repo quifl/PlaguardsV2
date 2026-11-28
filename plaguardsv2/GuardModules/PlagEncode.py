@@ -24,31 +24,50 @@ _ESCAPE_RE = re.compile(
 )
 
 
-def decode_script(raw: bytes) -> str:
-    """Text for a submitted file, honouring its byte-order mark.
+def script_encoding(raw: bytes) -> tuple[str, int]:
+    """The codec `decode_script` reads `raw` with, and the length of the byte-order mark it skips.
 
     PowerShell writes UTF-16LE with a BOM by default, and a UTF-16 script read
     as UTF-8 is a NUL between every character - unreadable to every pass. A
     UTF-16 file without a BOM is recognised by its NULs falling on one side.
     """
     if raw.startswith(b"\xef\xbb\xbf"):
-        return raw[3:].decode("utf-8", errors="replace")
+        return "utf-8", 3
     if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        codec = "utf-32-le" if raw[0] == 0xFF else "utf-32-be"
-        return raw[4:].decode(codec, errors="replace")
+        return ("utf-32-le" if raw[0] == 0xFF else "utf-32-be"), 4
     if raw.startswith(b"\xff\xfe"):
-        return raw[2:].decode("utf-16-le", errors="replace")
+        return "utf-16-le", 2
     if raw.startswith(b"\xfe\xff"):
-        return raw[2:].decode("utf-16-be", errors="replace")
+        return "utf-16-be", 2
     if len(raw) >= 4 and len(raw) % 2 == 0:
         sample = raw[:4096]
         odd = sample[1::2].count(0) / (len(sample) // 2)
         even = sample[0::2].count(0) / (len(sample) // 2)
         if odd > 0.4 and even < 0.05:
-            return raw.decode("utf-16-le", errors="replace")
+            return "utf-16-le", 0
         if even > 0.4 and odd < 0.05:
-            return raw.decode("utf-16-be", errors="replace")
-    return raw.decode("utf-8", errors="replace")
+            return "utf-16-be", 0
+    return "utf-8", 0
+
+
+def decode_script(raw: bytes) -> str:
+    """Text for a submitted file, honouring its byte-order mark (see `script_encoding`)."""
+    codec, bom = script_encoding(raw)
+    return raw[bom:].decode(codec, errors="replace")
+
+
+def encoding_label(raw: bytes) -> str:
+    """How `decode_script` reads `raw`, in words for a report: "utf-16-le with BOM", "utf-8"."""
+    codec, bom = script_encoding(raw)
+    if bom:
+        return f"{codec} with BOM"
+    if codec != "utf-8":
+        return f"{codec} without BOM"
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "utf-8, with bytes that are not UTF-8 replaced"
+    return "utf-8"
 
 
 def looks_like_text(raw: bytes) -> bool:

@@ -13,7 +13,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 
-from . import PlagGeo, PlagIntel
+from . import PlagConfig, PlagGeo, PlagIntel
 
 # The dashboard's budget for one analysis. At VirusTotal's free 4 requests a minute, 120 seconds is
 # about 8 values; the rest are marked "not checked" and can be asked for with "Check remaining".
@@ -57,6 +57,16 @@ def web_max_per_provider() -> int | None:
     """Values one provider is sent for one analysis in the dashboard (PLAGUARDSV2_INTEL_MAX, 0: no limit)."""
     value = _env_number("PLAGUARDSV2_INTEL_MAX", float(WEB_MAX_PER_PROVIDER))
     return None if value is None else int(value)
+
+
+def mode(conn: sqlite3.Connection | None, skip_intel: bool, deferred: bool) -> str:
+    """How the lookups of an analysis were set up, as its record and its report state it."""
+    if skip_intel:
+        return "skipped"
+    policy = PlagConfig.get_lookup_policy(conn)
+    when = "after the analysis was stored" if deferred else "with the analysis"
+    rdns = "on" if PlagConfig.get_reverse_dns(conn) else "off"
+    return f"on, {when}; URL policy {policy.url}; reverse DNS {rdns}"
 
 
 def run(findings: list, conn: sqlite3.Connection | None, use_cache: bool = True,

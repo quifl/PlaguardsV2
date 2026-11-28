@@ -11,12 +11,24 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 import pypdf
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from xhtml2pdf import pisa
 
-from . import (PlagCharts, PlagConfig, PlagEncode, PlagExplain, PlagGeo, PlagGrep,
-               PlagMitre, PlagSanitize, PlagStore, PlagVerdict, PlagWatermark)
+from . import (
+    PlagCharts,
+    PlagConfig,
+    PlagEncode,
+    PlagEvidence,
+    PlagExplain,
+    PlagGeo,
+    PlagGrep,
+    PlagMitre,
+    PlagSanitize,
+    PlagStore,
+    PlagVerdict,
+    PlagWatermark,
+)
 
 # Joining the front matter to the body makes pypdf compare annotation lists and warn ("Annotation sizes
 # differ") on every report. The PDFs are made here, the warning says nothing about them, and left alone
@@ -368,7 +380,11 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
     grouped = [g for g in grouped if g["entries"]]
 
     original_text = analysis.get("original") or ""
-    original_sha256 = hashlib.sha256(original_text.encode("utf-8", "replace")).hexdigest()
+    # The hash of the bytes that arrived (PlagEvidence). A row stored before that was recorded only has
+    # its text, and the report says the hash is the text's.
+    input_evidence = analysis.get("evidence") if (analysis.get("evidence") or {}).get("sha256") else None
+    original_sha256 = (input_evidence["sha256"] if input_evidence
+                       else hashlib.sha256(original_text.encode("utf-8", "replace")).hexdigest())
 
     generated = datetime.now(timezone.utc) + timedelta(hours=utc_offset)
     tz_label = PlagConfig.format_utc_offset(utc_offset)
@@ -400,6 +416,8 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         "triage_counts": triage_counts,
         "total_findings": len(findings),
         "original_sha256": original_sha256,
+        "input_evidence": input_evidence,
+        "hash_basis": PlagEvidence.label(input_evidence),
         "original_lines": _numbered_lines(original_text),
         "deobfuscated_lines": _numbered_lines(analysis.get("deobfuscated", "")),
         "deobfuscated_raw_lines": _numbered_lines(

@@ -18,6 +18,12 @@
       &middot; Duration {{ analysis.duration_ms|duration_to_str }}
     </p>
     {% endif %}
+    {% if analysis.evidence %}
+    <p class="muted result-timing">
+      <i class="bi bi-fingerprint"></i>
+      SHA-256 <span class="mono">{{ analysis.evidence.sha256 }}</span> &middot; {{ evidence_label }}
+    </p>
+    {% endif %}
   </div>
   <div class="result-actions">
     <label class="check" title="Print indicator values black-on-black so they aren't readable at a glance">

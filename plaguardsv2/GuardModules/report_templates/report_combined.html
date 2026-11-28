@@ -384,8 +384,23 @@
   </tr>
   <tr>
     <td class="k">SHA-256 of input</td>
-    <td class="mono" colspan="3" style="font-size:7.4pt;">{{ s.original_sha256 }}</td>
+    <td class="mono" colspan="3" style="font-size:7.4pt;">{{ s.original_sha256 }}
+      <span class="sub">{{ s.hash_basis }}</span></td>
   </tr>
+  {% if s.input_evidence %}
+  <tr>
+    <td class="k">SHA-1</td>
+    <td class="mono" colspan="3" style="font-size:7.4pt;">{{ s.input_evidence.sha1 }}</td>
+  </tr>
+  <tr>
+    <td class="k">MD5</td>
+    <td class="mono" colspan="3" style="font-size:7.4pt;">{{ s.input_evidence.md5 }}</td>
+  </tr>
+  <tr>
+    <td class="k">Size</td><td>{% if s.input_evidence.size_bytes is not none %}{{ "{:,}".format(s.input_evidence.size_bytes) }} bytes{% endif %}</td>
+    <td class="k">Encoding</td><td>{{ s.input_evidence.encoding }}</td>
+  </tr>
+  {% endif %}
 </table>
 
 <table class="summary">
