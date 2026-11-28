@@ -12,6 +12,8 @@ import io
 
 from matplotlib.figure import Figure
 
+from . import PlagTriage
+
 _SEVERITY_COLORS = {"high": "#e5566b", "medium": "#e3a83c", "low": "#3fc07a", "info": "#8592ac"}
 _TRIAGE_COLORS = {
     "confirmed_threat": "#e5566b",
@@ -53,12 +55,8 @@ def severity_bar_chart(counts: dict) -> str:
 
 
 def triage_pie_chart(counts: dict) -> str:
-    labels_map = {
-        "confirmed_threat": "Confirmed Threat",
-        "false_positive": "False Positive",
-        "unreviewed": "Unreviewed",
-        "unknown": "Unknown",
-    }
+    # The chart's own order, the words of the one vocabulary.
+    labels_map = {key: PlagTriage.label(key) for key in ("confirmed_threat", "false_positive", "unreviewed", "unknown")}
     keys = [k for k in labels_map if counts.get(k, 0) > 0]
     if not keys:
         keys = ["unreviewed"]

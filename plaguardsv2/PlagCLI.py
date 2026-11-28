@@ -233,13 +233,13 @@ def _interactive_triage(conn, result: dict) -> None:
         click.echo(f"\n{f['type']} : {PlagSanitize.visible(f['value'])}")
         click.echo(f"  context: {PlagSanitize.visible(f['context'] or '')}")
         choice = click.prompt(
-            "  Mark as [t]hreat / [f]alse-positive / [u]nknown / [s]kip",
+            "  Mark as [t]hreat / [f]alse-positive / [u]ndetermined / [s]kip",
             type=click.Choice(["t", "f", "u", "s"], case_sensitive=False),
             default="s",
         )
         status_map = {"t": "confirmed_threat", "f": "false_positive", "u": "unknown"}
         if choice.lower() in status_map:
-            PlagStore.update_triage(conn, f["id"], status_map[choice.lower()])
+            PlagStore.update_triage(conn, f["id"], status_map[choice.lower()], by=PlagConfig.get_analyst_name(conn))
 
 
 def _json_safe(result: dict) -> dict:

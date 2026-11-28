@@ -275,69 +275,116 @@ document.addEventListener("DOMContentLoaded", () => {
     window.setTimeout(poll, 1500);
   }
 
-  // Apply one verdict to every finding in a single request, then reflect it
-  // in each card without a page reload.
+  // A verdict shows in a card in three places: the words, the highlighted button, and who set it and when.
+  const analyst = analysisMeta ? analysisMeta.dataset.analyst || "" : "";
+  const showVerdict = (card, status, label, by, when) => {
+    const statusEl = card.querySelector(".triage-status");
+    statusEl.textContent = label;
+    statusEl.dataset.current = status;
+    card.querySelectorAll(".tbtn[data-status]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.status === status)
+    );
+    const byEl = card.querySelector(".triage-by");
+    if (byEl) byEl.textContent = [by, when].filter(Boolean).join(", ");
+  };
+
+  // Apply one verdict to every finding, or to every finding of the chosen type, in a single request, then show
+  // it in the cards it reached without a page reload.
+  const bulkType = document.getElementById("bulkType");
+  const bulkResult = document.getElementById("bulkResult");
   document.querySelectorAll("[data-bulk-status]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const status = btn.dataset.bulkStatus;
+      const label = btn.dataset.label;
+      const type = bulkType ? bulkType.value : "";
       const buttons = document.querySelectorAll("[data-bulk-status]");
       buttons.forEach((b) => (b.disabled = true));
       try {
         const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/triage-all`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
-          body: JSON.stringify({ status }),
+          body: JSON.stringify({ status, type }),
         });
         if (!resp.ok) throw new Error("request failed");
         const data = await resp.json();
         document.querySelectorAll(".finding-card").forEach((card) => {
-          const statusEl = card.querySelector(".triage-status");
-          if (!statusEl) return;
-          statusEl.textContent = data.status.replace("_", " ");
-          statusEl.dataset.current = data.status;
-          card.querySelectorAll(".tbtn[data-status]").forEach((b) =>
-            b.classList.toggle("active", b.dataset.status === data.status)
-          );
+          if (type && card.dataset.type !== type) return;
+          // The server clears who and when for a finding that goes back to unreviewed with no note.
+          const note = card.querySelector(".triage-note");
+          const decided = data.status !== "unreviewed" || (note && note.value.trim() !== "");
+          showVerdict(card, data.status, label, decided ? analyst : "", decided ? "just now" : "");
         });
+        if (bulkResult) {
+          const noun = data.updated === 1 ? "finding" : "findings";
+          bulkResult.textContent = `${data.updated} ${noun} marked ${label.toLowerCase()}.`;
+        }
       } catch (err) {
-        alert("Could not update all findings: " + err.message);
+        alert("Could not update the findings: " + err.message);
       } finally {
         buttons.forEach((b) => (b.disabled = false));
       }
     });
   });
 
+  // One request saves a card: the verdict and the note typed under it. Clicking a verdict sends the note too,
+  // so what the card shows is what is stored.
   document.querySelectorAll(".finding-card").forEach((card) => {
     const findingId = card.dataset.findingId;
-    const statusEl = card.querySelector(".triage-status");
-    const buttons = card.querySelectorAll(".tbtn");
+    const noteEl = card.querySelector(".triage-note");
+    const stateEl = card.querySelector("[data-note-state]");
+    const current = () => card.querySelector(".triage-status").dataset.current;
 
-    const applyActiveState = (status) => {
-      buttons.forEach((b) => b.classList.toggle("active", b.dataset.status === status));
+    const save = async (status, button) => {
+      button.disabled = true;
+      if (stateEl) stateEl.textContent = "";
+      try {
+        const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/finding/${findingId}/triage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+          body: JSON.stringify({ status, note: noteEl ? noteEl.value : undefined }),
+        });
+        if (!resp.ok) throw new Error("request failed");
+        const data = await resp.json();
+        showVerdict(card, data.status, data.label, data.by, data.when);
+        if (stateEl) stateEl.textContent = "Saved.";
+      } catch (err) {
+        alert("Could not save: " + err.message);
+      } finally {
+        button.disabled = false;
+      }
     };
-    applyActiveState(statusEl.dataset.current);
 
-    buttons.forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const status = btn.dataset.status;
-        btn.disabled = true;
-        try {
-          const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/finding/${findingId}/triage`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
-            body: JSON.stringify({ status }),
-          });
-          if (!resp.ok) throw new Error("request failed");
-          const data = await resp.json();
-          statusEl.textContent = data.status.replace("_", " ");
-          statusEl.dataset.current = data.status;
-          applyActiveState(data.status);
-        } catch (err) {
-          alert("Could not update triage status: " + err.message);
-        } finally {
-          btn.disabled = false;
-        }
-      });
+    card.querySelectorAll(".tbtn[data-status]").forEach((b) =>
+      b.classList.toggle("active", b.dataset.status === current())
+    );
+    card.querySelectorAll(".tbtn[data-status]").forEach((btn) => {
+      btn.addEventListener("click", () => save(btn.dataset.status, btn));
     });
+    const saveNote = card.querySelector("[data-save-note]");
+    if (saveNote) saveNote.addEventListener("click", () => save(current(), saveNote));
   });
+
+  // The analyst's conclusion about the whole analysis.
+  const saveConclusion = document.getElementById("saveConclusion");
+  if (saveConclusion) {
+    const conclusionBox = document.getElementById("analysisNote");
+    const conclusionState = document.getElementById("conclusionState");
+    saveConclusion.addEventListener("click", async () => {
+      saveConclusion.disabled = true;
+      conclusionState.textContent = "";
+      try {
+        const resp = await fetch(`/analysis/${window.ANALYSIS_ID}/note`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() },
+          body: JSON.stringify({ note: conclusionBox.value }),
+        });
+        if (!resp.ok) throw new Error("request failed");
+        conclusionState.textContent = "Saved.";
+      } catch (err) {
+        conclusionState.textContent = "Could not save the conclusion: " + err.message;
+      } finally {
+        saveConclusion.disabled = false;
+      }
+    });
+  }
 });

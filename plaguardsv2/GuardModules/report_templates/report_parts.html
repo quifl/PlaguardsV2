@@ -2,6 +2,15 @@
     one cannot drift apart. A macro sees nothing of the page it is called from, so each template hands it the
     data it prints (`s.attack_rows` in the combined report). -#}
 
+{% macro conclusion_box(conclusion) %}
+{% if conclusion %}
+<h2>Analyst conclusion</h2>
+<table class="grid">
+  <tr><td>{% for line in conclusion.lines %}{{ line }}<br/>{% endfor %}{% if conclusion.attribution %}<span class="sub">{{ conclusion.attribution }}</span>{% endif %}</td></tr>
+</table>
+{% endif %}
+{% endmacro %}
+
 {% macro attack_matrix(rows) %}
 {% if rows %}
 <h2>MITRE ATT&amp;CK techniques observed</h2>

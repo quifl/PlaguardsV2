@@ -34,13 +34,16 @@ from ..GuardModules import (
     PlagScope,
     PlagStore,
     PlagTable,
+    PlagTriage,
 )
 from . import cyberchef, security
 
-VALID_STATUSES = {"confirmed_threat", "false_positive", "unreviewed", "unknown"}
+VALID_STATUSES = PlagTriage.VALID
 # What the dashboard says when the engine raised on a paste or an upload: the failed analysis is kept.
 _FAILED_MESSAGE = "The analysis failed. It is saved in History with the reason and the text that was sent."
 MAX_NOTE_CHARS = 2000
+# The analyst's conclusion about a whole analysis can run longer than a note on one finding.
+MAX_CONCLUSION_CHARS = 10_000
 
 
 def _ids(values) -> list[int]:
@@ -63,6 +66,15 @@ def _failure_of(analysis: dict) -> str:
         return ""
     prefix = "Analysis failed: "
     return next((str(line)[len(prefix):] for line in analysis.get("pass_log") or [] if str(line).startswith(prefix)), "")
+
+
+def _type_options(findings: list[dict], label) -> list[dict]:
+    """The kinds of finding an analysis holds, with how many of each, for the verdict-by-type selector."""
+    counts: dict[str, int] = {}
+    for finding in findings:
+        counts[finding["type"]] = counts.get(finding["type"], 0) + 1
+    return sorted(({"type": kind, "label": label(kind), "count": n} for kind, n in counts.items()),
+                  key=lambda option: option["label"])
 
 
 def _plural(count: int, noun: str, plural: str | None = None) -> str:
@@ -103,6 +115,7 @@ def create_app(db_path: str | None = None) -> Flask:
         return render_template("404.html"), 404
 
     app.add_template_filter(_plural, "plural")
+    app.add_template_filter(PlagTriage.label, "triage_label")
     # Sample text is shown with its control and invisible characters written out (PlagSanitize).
     app.add_template_filter(PlagSanitize.visible, "visible")
 
@@ -380,6 +393,9 @@ def create_app(db_path: str | None = None) -> Flask:
             layer_notes=PlagReport.layer_notes(data.get("layers")),
             evidence_label=PlagEvidence.label(data.get("evidence")),
             failure_reason=_failure_of(data),
+            triage_choices=PlagTriage.CHOICES,
+            type_options=_type_options(data["findings"], type_label),
+            analyst_name=PlagConfig.get_analyst_name(conn),
         )
 
     @app.route("/analysis/<int:analysis_id>/status")
@@ -422,24 +438,43 @@ def create_app(db_path: str | None = None) -> Flask:
         # A finding of another analysis, or none at all, is not this page's to change.
         if finding is None or finding["analysis_id"] != analysis_id:
             return jsonify({"error": "not found"}), 404
-        # No note in the request keeps the note already saved: a verdict change is not an erasure.
-        PlagStore.update_triage(conn, finding_id, status, None if note is None else str(note))
-        return jsonify({"ok": True, "status": status})
+        # No note in the request keeps the note already saved: a verdict change is not an erasure. The verdict
+        # is recorded under the analyst named in Settings, whatever the request claims.
+        PlagStore.update_triage(conn, finding_id, status, None if note is None else str(note).strip(),
+                                by=PlagConfig.get_analyst_name(conn))
+        saved = PlagStore.get_finding(conn, finding_id)
+        return jsonify({"ok": True, "status": status, "label": PlagTriage.label(status),
+                        "by": saved["triage_by"], "when": timestamp_to_str(saved["triage_at"]) if saved["triage_at"] else ""})
 
     @app.route("/analysis/<int:analysis_id>/triage-all", methods=["POST"])
     def triage_all(analysis_id):
-        """Apply one verdict to every finding in the analysis at once."""
+        """Apply one verdict to the findings of an analysis at once: all of them, or those of one type."""
         payload = request.get_json(silent=True) or request.form
         status = payload.get("status")
+        note = payload.get("note")
         if status not in VALID_STATUSES:
             return jsonify({"error": "invalid status"}), 400
+        if note is not None and len(str(note)) > MAX_NOTE_CHARS:
+            return jsonify({"error": f"the note is limited to {MAX_NOTE_CHARS} characters"}), 400
         conn = get_db()
-        data = PlagStore.get_analysis(conn, analysis_id)
-        if data is None:
+        if not PlagStore.analysis_exists(conn, analysis_id):
             return jsonify({"error": "not found"}), 404
-        for finding in data["findings"]:
-            PlagStore.update_triage(conn, finding["id"], status)
-        return jsonify({"ok": True, "status": status, "updated": len(data["findings"])})
+        updated = PlagStore.update_triage_by_type(
+            conn, analysis_id, status, str(payload.get("type") or "") or None,
+            None if note is None else str(note).strip(), by=PlagConfig.get_analyst_name(conn))
+        return jsonify({"ok": True, "status": status, "updated": updated})
+
+    @app.route("/analysis/<int:analysis_id>/note", methods=["POST"])
+    def analysis_note(analysis_id):
+        """The analyst's conclusion about the whole analysis. An empty note clears it."""
+        payload = request.get_json(silent=True) or request.form
+        note = str(payload.get("note") or "").strip()
+        if len(note) > MAX_CONCLUSION_CHARS:
+            return jsonify({"error": f"the conclusion is limited to {MAX_CONCLUSION_CHARS} characters"}), 400
+        conn = get_db()
+        if not PlagStore.set_analysis_note(conn, analysis_id, note, PlagConfig.get_analyst_name(conn)):
+            return jsonify({"error": "not found"}), 404
+        return jsonify({"ok": True})
 
     def _render_report_response(analysis_id: int, disposition: str):
         conn = get_db()
@@ -503,7 +538,8 @@ def create_app(db_path: str | None = None) -> Flask:
         if data is None:
             return render_template("404.html"), 404
 
-        rows = PlagTable.build_rows(data, PlagReport.geo_for_findings(data["findings"], conn, analysis_id))
+        rows = PlagTable.build_rows(data, PlagReport.geo_for_findings(data["findings"], conn, analysis_id),
+                                    PlagConfig.get_utc_offset(conn))
         stem = f"plaguardsv2-findings-{analysis_id}"
         if fmt == "csv":
             # Bare mimetype only: Flask appends "; charset=utf-8" to any

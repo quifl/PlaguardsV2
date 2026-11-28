@@ -13,7 +13,7 @@ from __future__ import annotations
 import csv
 import io
 
-from . import PlagGeo, PlagGrep, PlagMitre, PlagVerdict
+from . import PlagGeo, PlagGrep, PlagMethod, PlagMitre, PlagTriage, PlagVerdict
 
 COLUMNS = [
     ("n", "#"),
@@ -26,6 +26,9 @@ COLUMNS = [
     ("intel_verdict", "Threat intel"),
     ("intel_detail", "Threat intel detail"),
     ("triage_status", "Analyst verdict"),
+    ("triage_note", "Analyst note"),
+    ("triage_by", "Decided by"),
+    ("triage_at", "Decided at"),
     ("context", "Seen in context"),
     # HolmesGeo-style enrichment, populated for addresses only.
     ("geo_category", "IP category"),
@@ -92,8 +95,8 @@ def _intel_summary(intel: dict) -> tuple[str, str]:
     return headline.replace("_", " "), detail
 
 
-def build_rows(analysis: dict, geo: dict | None = None) -> list[dict]:
-    """One row per finding, with geolocation filled in for addresses."""
+def build_rows(analysis: dict, geo: dict | None = None, utc_offset: float = 0.0) -> list[dict]:
+    """One row per finding, with geolocation filled in for addresses. Times are printed at `utc_offset`."""
     # The report's own labels, so a ticket and the PDF name a finding the same way.
     from .PlagReport import TYPE_LABEL
 
@@ -119,7 +122,10 @@ def build_rows(analysis: dict, geo: dict | None = None) -> list[dict]:
             "description": get("description", "") or "",
             "intel_verdict": verdict,
             "intel_detail": detail,
-            "triage_status": str(get("triage_status", "unreviewed")).replace("_", " "),
+            "triage_status": PlagTriage.label(get("triage_status", "unreviewed")),
+            "triage_note": (get("triage_note", "") or "")[:MAX_CELL],
+            "triage_by": get("triage_by", "") or "",
+            "triage_at": PlagMethod.moment_text(get("triage_at"), utc_offset) if get("triage_at") else "",
             "context": (get("context", "") or "")[:MAX_CELL],
         })
 

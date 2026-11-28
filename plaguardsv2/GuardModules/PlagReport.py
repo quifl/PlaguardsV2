@@ -27,6 +27,7 @@ from . import (
     PlagMitre,
     PlagSanitize,
     PlagStore,
+    PlagTriage,
     PlagVerdict,
     PlagWatermark,
 )
@@ -145,6 +146,35 @@ def _wrap_value(value: str, width: int = VALUE_WRAP_COLUMNS) -> list[str]:
     return parts
 
 
+# The detail table's value column, in 8.4pt Helvetica.
+NOTE_WRAP_COLUMNS = 80
+
+
+def _prose_lines(text) -> list[str]:
+    """Text an analyst wrote, as lines for a table cell: defanged like every other value, its own line breaks
+    kept, and a word too long for the cell broken so that it cannot run past the border."""
+    text = str(text or "")
+    if not text.strip():
+        return []
+    lines = []
+    for raw in PlagSanitize.visible(PlagGrep.defang_text(text)).split("\n"):
+        words: list[str] = []
+        for word in raw.split(" "):
+            words.extend(_wrap_value(word, NOTE_WRAP_COLUMNS) if len(word) > NOTE_WRAP_COLUMNS else [word])
+        lines.append(" ".join(words))
+    return lines
+
+
+def _conclusion(analysis: dict, utc_offset: float) -> dict | None:
+    """The analyst's conclusion about the whole analysis, as the report prints it, or None."""
+    lines = _prose_lines(analysis.get("note"))
+    if not lines:
+        return None
+    by = PlagSanitize.visible(str(analysis.get("note_by") or ""))
+    when = PlagMethod.moment_text(analysis["note_at"], utc_offset) if analysis.get("note_at") else ""
+    return {"lines": lines, "attribution": ", ".join(part for part in (by, when) if part)}
+
+
 def _as_dict(f, index: int) -> dict:
     if isinstance(f, dict):
         d = dict(f)
@@ -195,7 +225,9 @@ def _as_dict(f, index: int) -> dict:
     # all-unconfigured indicator would read "unknown" instead of "not checked".
     checked = [r for r in d["intel_display"] if r.get("verdict") != "not_checked"]
     d["intel_summary"] = _summarise_intel(checked, scope)
-    d["verdict_label"] = str(d.get("triage_status", "unreviewed")).replace("_", " ")
+    d["verdict_label"] = PlagTriage.label(d.get("triage_status"))
+    d["triage_by"] = PlagSanitize.visible(str(d.get("triage_by") or ""))
+    d["triage_note_lines"] = _prose_lines(d.get("triage_note"))
     return d
 
 
@@ -380,6 +412,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
         for row in f["intel_display"]:
             if row.get("checked_at"):
                 row["as_of"] = PlagMethod.moment_text(row["checked_at"], utc_offset)
+        f["triage_when"] = PlagMethod.moment_text(f["triage_at"], utc_offset) if f.get("triage_at") else ""
     geo_map = geo_for_findings(findings, conn, analysis.get("id"))
     for f in findings:
         f["geo_rows"] = PlagGeo.describe(geo_map.get(_geo_host(f))) if f.get("type") in ("ip", "ip_port") else []
@@ -419,6 +452,7 @@ def build_report_context(analysis: dict, analyst_name: str = "", utc_offset: flo
 
     return {
         "layer_rows": rows,
+        "conclusion": _conclusion(analysis, utc_offset),
         "attack_rows": attack_rows,
         "method": PlagMethod.facts(normalized, utc_offset),
         "layer_notes": layer_notes(analysis.get("layers")) if rows else [],

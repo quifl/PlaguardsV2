@@ -195,6 +195,12 @@ def _create_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "findings", "occurrences", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(conn, "findings", "sources", "TEXT NOT NULL DEFAULT '[]'")
     _ensure_column(conn, "findings", "how", "TEXT NOT NULL DEFAULT ''")
+    # Who last decided on a finding and when, and the analyst's conclusion about the whole analysis (R9).
+    _ensure_column(conn, "findings", "triage_by", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "findings", "triage_at", "REAL")
+    _ensure_column(conn, "analyses", "note", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "analyses", "note_by", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "analyses", "note_at", "REAL")
     # Where the lookups of an analysis stand: '' (ran with the analysis, or a row older than this column),
     # skipped, queued, running, done, partial (the budget ended first) or failed.
     _ensure_column(conn, "analyses", "enrich_status", "TEXT NOT NULL DEFAULT ''")
@@ -527,21 +533,57 @@ def delete_all_analyses(conn: sqlite3.Connection) -> None:
 def get_finding(conn: sqlite3.Connection, finding_id: int) -> dict | None:
     """One finding's id, analysis and current triage, or None."""
     row = conn.execute(
-        "SELECT id, analysis_id, triage_status, triage_note FROM findings WHERE id = ?", (finding_id,)
+        "SELECT id, analysis_id, triage_status, triage_note, triage_by, triage_at FROM findings WHERE id = ?",
+        (finding_id,)
     ).fetchone()
     return dict(row) if row else None
 
 
-def update_triage(conn: sqlite3.Connection, finding_id: int, status: str, note: str | None = None) -> None:
-    """Set a finding's verdict. `note=None` keeps the note it has; a string (even empty) replaces it."""
-    if note is None:
-        conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (status, finding_id))
-    else:
-        conn.execute(
-            "UPDATE findings SET triage_status = ?, triage_note = ? WHERE id = ?",
-            (status, note, finding_id),
-        )
+def analysis_exists(conn: sqlite3.Connection, analysis_id: int) -> bool:
+    return conn.execute("SELECT 1 FROM analyses WHERE id = ?", (analysis_id,)).fetchone() is not None
+
+
+# One statement for a single finding and for a whole type, so a verdict on 1,500 findings is one write. A finding
+# that goes back to "unreviewed" with no note has had nothing decided about it: who and when are cleared.
+_TRIAGE_SQL = (
+    "UPDATE findings SET triage_status = :status, triage_note = COALESCE(:note, triage_note, ''), "
+    "triage_by = CASE WHEN :status != 'unreviewed' OR COALESCE(:note, triage_note, '') != '' "
+    "THEN :by ELSE '' END, "
+    "triage_at = CASE WHEN :status != 'unreviewed' OR COALESCE(:note, triage_note, '') != '' "
+    "THEN :at ELSE NULL END WHERE "
+)
+
+
+def update_triage(conn: sqlite3.Connection, finding_id: int, status: str, note: str | None = None,
+                  by: str = "", at: float | None = None) -> None:
+    """Set a finding's verdict, with who set it and when.
+
+    `note=None` keeps the note the finding has; a string (even an empty one) replaces it."""
+    conn.execute(_TRIAGE_SQL + "id = :id", {"status": status, "note": note, "by": by,
+                                            "at": at if at is not None else time.time(), "id": finding_id})
     conn.commit()
+
+
+def update_triage_by_type(conn: sqlite3.Connection, analysis_id: int, status: str, finding_type: str | None = None,
+                          note: str | None = None, by: str = "", at: float | None = None) -> int:
+    """The same verdict for every finding of an analysis, or only those of one type. Returns how many it reached."""
+    cursor = conn.execute(
+        _TRIAGE_SQL + "analysis_id = :analysis AND (:type IS NULL OR type = :type)",
+        {"status": status, "note": note, "by": by, "at": at if at is not None else time.time(),
+         "analysis": analysis_id, "type": finding_type or None})
+    conn.commit()
+    return cursor.rowcount
+
+
+def set_analysis_note(conn: sqlite3.Connection, analysis_id: int, note: str, by: str = "",
+                      at: float | None = None) -> bool:
+    """The analyst's conclusion about the whole analysis. An empty note clears it, and who wrote it with it.
+    False when there is no such analysis."""
+    cursor = conn.execute(
+        "UPDATE analyses SET note = ?, note_by = ?, note_at = ? WHERE id = ?",
+        (note, by if note else "", (at if at is not None else time.time()) if note else None, analysis_id))
+    conn.commit()
+    return cursor.rowcount > 0
 
 
 def cache_key(ioc_type: str, value: str) -> str:

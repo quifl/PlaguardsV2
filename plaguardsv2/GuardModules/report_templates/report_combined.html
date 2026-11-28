@@ -1,4 +1,4 @@
-{% from "report_parts.html" import attack_matrix, method_box -%}
+{% from "report_parts.html" import attack_matrix, conclusion_box, method_box -%}
 <html>
 <head>
 <meta charset="utf-8" />
@@ -428,6 +428,8 @@
 </table>
 {% endif %}
 
+{{ conclusion_box(s.conclusion) }}
+
 <h2>Indicators at a glance</h2>
 {% if not s.analysis.findings %}
 <p>No indicators or suspicious signatures were detected.</p>
@@ -545,8 +547,14 @@
   {% endif %}
   <tr>
     <td class="dk">Analyst verdict</td>
-    <td class="c-{{ f.triage_status }}">{{ f.verdict_label }}{% if f.triage_note %} &nbsp;{{ f.triage_note }}{% endif %}</td>
+    <td class="c-{{ f.triage_status }}">{{ f.verdict_label }}{% if f.triage_by or f.triage_when %}<span class="sub">{{ f.triage_by }}{% if f.triage_by and f.triage_when %}, {% endif %}{{ f.triage_when }}</span>{% endif %}</td>
   </tr>
+  {% if f.triage_note_lines %}
+  <tr>
+    <td class="dk">Analyst note</td>
+    <td>{% for line in f.triage_note_lines %}{{ line }}<br/>{% endfor %}</td>
+  </tr>
+  {% endif %}
 </table>
 {% endfor %}
 {% endfor %}
