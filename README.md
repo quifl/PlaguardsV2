@@ -158,13 +158,26 @@ over a command's output is recorded, never run.
 **JScript.** `String.fromCharCode` with arithmetic, `atob`, `unescape`, hex
 and unicode escapes, Base64, `split` / `reverse` / `join`, `replace`,
 `substring` / `substr` / `slice` / `charAt`, `obj['name']` as `obj.name`, and
-variable propagation. `eval`, `new Function`, `setTimeout` with a string, and
-`execScript` become layers.
+variable propagation. Loops, functions, closures, `charCodeAt`, `map`, `parseInt`
+with a radix and a string array read through an accessor (also a rotated one) are
+read under the same budget as PowerShell, and a script packed as
+`eval(function(p,a,c,k,e,d){...}(...))` is unpacked without running its function.
+`eval`, `new Function`, `setTimeout` with a string, and `execScript` become layers.
 
 **VBScript.** `Chr()` with arithmetic, `&` and `+` concatenation,
 `StrReverse`, `Replace`, `Split` / `Join`, `Mid` / `Left` / `Right`, `UCase` /
 `LCase` / `Trim`, Base64, line continuations, and variable propagation.
+`For`, `For Each`, `Do` and `While` loops, `If`, `Select Case`, functions and subs
+with by-reference parameters, arrays and `Asc` / `Hex` / `CInt` / `InStr` are read
+too, with the rules cscript follows (see [Limits of the interpreter](#limits-of-the-interpreter)).
 `Execute`, `ExecuteGlobal` and `Eval` become layers.
+
+**Containers and encoded scripts.** The scripts in an HTA, a web page, a WSF
+job, an SCT scriptlet or an XSL style sheet (`<script>` blocks, inline handlers,
+`javascript:` and `vbscript:` URLs) are layers in the language they name. A
+script the Windows Script Encoder wrote (`.vbe`, `.jse`,
+`language="VBScript.Encode"`) is decoded into a layer: the encoding has no key.
+A script with a `src` is noted and never fetched.
 
 **Droppers.** A JScript or VBScript file that starts `powershell -enc ...`,
 `cmd /c ...` or `mshta vbscript:...` through `WScript.Shell` `.Run` or `.Exec`
@@ -198,6 +211,19 @@ the variable is then unknown, and a loop that takes close to two seconds may
 finish on a faster machine than on a slow one. The call to a function is read
 the way PowerShell reads a command line (`f $x+1` passes the text `5+1`), so
 only plain arguments are followed.
+
+JScript and VBScript are read the same way, with the same budget. The reader
+gives up on a statement it cannot follow and forgets what it may have written:
+an object's method (a plain variable passed to it is not believed afterwards,
+except to the host methods known to take their arguments by value, such as
+`Echo` and `Run`), `Execute`, `Eval` and `eval` (they may write anything), an
+array method it does not model, `delete`, a script that changes what a built-in
+does, and in VBScript a statement the real interpreter would stop on. In a
+layer that was opened from another one (the string given to `Execute`), a name
+that this layer never sets may be the other layer's, so it is unknown rather
+than empty. Where cscript's answer depends on the machine (the decimal
+separator, the words `True` and `False`, a character above 127 from `Chr`) the
+value is left unknown.
 
 A value reported as **conditional** is one of up to eight that a condition the
 script does not decide could give; the others are listed beside it. It is a
@@ -279,7 +305,7 @@ A URL with a part the script fills in at run time (`http://$server/x`,
 
 | Page | What you do there |
 |---|---|
-| **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .txt .vbs .js .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission; a pasted script can be up to 5 MB, too). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
+| **Analyze** | Paste a script, or drop files anywhere on the page: `.ps1 .psm1 .psd1 .txt .vbs .vbe .js .jse .hta .wsf .sct .bat .cmd .log` or a `.zip` (up to 200 files, 5 MB each, 100 MB per submission; a pasted script can be up to 5 MB, too). Several files can produce separate reports or one combined document. The second card, **Quick IOC Lookup**, checks a single indicator; leave the type on *Detect automatically*, or pick IP, Domain, URL, File hash or Malware signature / family (a family name such as `AgentTesla` can only be looked up by picking the type). |
 | **Result** | An assessment (an aid, not a verdict: the stages, what the script was seen to do, a score and every factor in it, what could not be read), the readable script (a tab for each layer, a long text that loads when you ask, a side-by-side view against the original), the transform log, resolved variables, encoded runs with the recipe that opens each, and the original input on the left. Findings with context, MITRE mapping, threat intel, your verdict and a note on the right. The page opens as soon as the script is read; threat-intel answers arrive while it is open, and it reloads itself when they are in. Mark each finding Confirmed threat, False positive, Undetermined or Unreviewed, one at a time or for every finding of one type, and write your conclusion about the analysis. Reports and exports: the PDF, and under *More exports* an HTML report, Excel, CSV, the canonical JSON, indicator lists, STIX 2.1, a MISP event and the layers as text. |
 | **History** | Past analyses, newest first, with completion time, duration and status. A batch upload is one entry you can expand. Search by file name, indicator or hash (a defanged value pasted from a report matches, and a hash matches by its first characters); each row says what it matched. Select rows to export a zip of PDFs, build one combined report, or delete them. How many analyses are kept is set in Settings. |
 | **Tutorial** | Every page explained, plus a guided tour of the app. |

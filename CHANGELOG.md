@@ -119,6 +119,52 @@ alias or the function drive that may rebind a command name.
   Where PowerShell disagreed with a first guess the engine was changed, not the
   test (`switch ($true) { 1 {...} }` does not match 1; a key wins over `Count`).
 
+### Engine: JScript and VBScript loops, functions and arrays, containers, encoded and packed scripts
+
+The same bounded reader now covers the other two Windows scripting languages. It never runs the script: values come
+from pure operations of its own, under the same budget (200,000 steps, 100,000 loop rounds, 32 calls deep, two seconds
+for a layer), and what it cannot follow is given up whole and forgotten.
+
+- **JScript.** `for`, `while`, `do`, `if`, `switch`, `try`, functions and closures, `charCodeAt`, `String.fromCharCode`
+  (also with `apply`), `Array.join`, `reverse`, `map`, `slice`, `concat`, `push`, `shift`, `replace` with a regular
+  expression, `parseInt` with a radix, and a string array read through an accessor (also one rotated by a loop of
+  `push(shift())`). Where the script reads a variable that one of these built, the value is written there
+  (`js.interpret`, confidence 0.9); the variable is listed among the resolved values even when nothing reads it. A
+  method it does not model (`sort`, `splice`), `delete`, a computed method name it cannot read, or a script that
+  changes what a built-in does (`String.prototype.charAt = ...`) makes the arrays and values concerned unknown.
+- **VBScript.** `For`, `For Each`, `Do` and `While` loops, `If` and `Select Case`, functions and subs with by-reference
+  parameters (a parameter written in parentheses is by value), arrays (copied on assignment), and the library:
+  `Chr`, `ChrW`, `Asc`, `AscW`, `Mid`, `Left`, `Right`, `InStr`, `Replace`, `Split`, `Join`, `UCase`, `LCase`, `Trim`,
+  `StrReverse`, `String`, `Space`, `CInt`, `CLng`, `CByte`, `CDbl`, `Int`, `Fix`, `Abs`, `Round`, `Hex`, `Oct`, `UBound`
+  and the operators with their precedence (`-2 ^ 2` is 4, `^` reads left to right). A name that is never declared is
+  created where it is first used: in a procedure it is the global when one exists at that moment and a local of the
+  call when none does, which is what cscript does. What depends on the machine (the decimal separator, `True` as
+  text, a `Chr` above 127, `Hex` of a small negative number) is left unknown, and a statement the real interpreter
+  would stop on (`Mid` at position 0, a `Type mismatch`, an `Overflow`) ends what the reader believes.
+- **Containers.** The scripts in an HTA, a web page, a WSF job, an SCT scriptlet or an XSL style sheet are layers: each
+  `<script>` and `<msxsl:script>` block, each inline handler and each `javascript:` or `vbscript:` URL, in the
+  language it names (JScript when it names none). A script with a `src` is noted, never fetched.
+- **Encoded and packed scripts.** A script the Windows Script Encoder wrote (`.vbe`, `.jse`,
+  `language="VBScript.Encode"`) is decoded into a layer; there is no key, and the tables are the format's. The
+  `eval(function(p,a,c,k,e,d){...}('payload',base,count,'words'.split('|'),0,{}))` packer is unpacked without running
+  its function; a function that is not the stock one is left alone.
+- **More file types.** `.psm1 .psd1 .vbe .jse .hta .wsf .sct` are accepted next to `.ps1 .txt .vbs .js .bat .cmd .log`.
+- **Pieces are not indicators.** The elements of a list that a layer joins (`a.join('')`, `Join(a, "")`), the text a
+  `replace` or `Replace` works on, and the elements of a string array that a longer value of the layer contains are
+  ingredients: they are never reported as hosts or looked up.
+- **Held to real cscript.** The interpreters are held to 5,400 generated JScript and 6,900 generated VBScript programs
+  that `cscript.exe` answered: wrong on none. Where cscript disagreed with a first guess the reader was changed (a
+  number compared with a string, `For Each` leaving its variable Empty, `Split` of an empty string).
+- **Text folds that gave another value.** Run over every program cscript answered, the pipeline's own folds disagreed
+  with it on 77 of 1,761 literals, and now agree on all: `unescape` of `%u` escapes next to `%XX` was half decoded,
+  `unescape('%C3%A9')` was read as UTF-8, `decodeURI` was read as `unescape`, `Trim`, `LTrim` and `RTrim` took a tab off
+  an end (only spaces go), `Chr` above 127 became a character of Unicode (it is one of the machine's code page),
+  `Replace` with an empty search string and `Split` with an empty delimiter followed Python, and `Mid` at position 0
+  (an error) was folded. A call that raises in the real interpreter is left as written.
+- **Fixed on the way.** The JScript reader forgot the names an undecided branch could write only at the top level of a
+  script, not inside a function, and kept the value from before it; an array method it does not model (`sort`,
+  `splice`), `delete` and a computed method name (`a['push'](x)`) left the old array standing.
+
 ### Indicators: a shape is not enough
 
 Measured on 50 scripts that ship with Windows: 65 "domains", 42 of them
