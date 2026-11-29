@@ -16,7 +16,17 @@ from __future__ import annotations
 import bisect
 import re
 
-from . import PlagArith, PlagDeobfus, PlagEncode, PlagFold, PlagJs, PlagJsLayer, PlagLiteral, PlagVbs
+from . import (
+    PlagArith,
+    PlagDeobfus,
+    PlagEncode,
+    PlagFold,
+    PlagInterpJs,
+    PlagJs,
+    PlagJsLayer,
+    PlagLiteral,
+    PlagVbs,
+)
 from .PlagArtifact import Lang
 from .PlagLiteral import JS, PS, VBS
 from .PlagPassApi import Kind, Pass, PassResult, Record
@@ -64,8 +74,46 @@ _JS_CASE_OPS = {"touppercase": str.upper, "tolowercase": str.lower, "trim": str.
 # Characters of text js.string_methods may read, over all its rounds, in one layer.
 _METHOD_WORK = 6_000_000
 _JS_ATOB_RE = re.compile(rf"\batob\s*\(\s*(?P<v>{_JS_Q})\s*\)", re.IGNORECASE)
-_JS_UNESCAPE_RE = re.compile(
-    rf"\b(?:unescape|decodeURI|decodeURIComponent)\s*\(\s*(?P<v>{_JS_Q})\s*\)", re.IGNORECASE)
+_JS_UNESCAPE_RE = re.compile(rf"\b(?P<fn>unescape|decodeURI|decodeURIComponent)\s*\(\s*(?P<v>{_JS_Q})\s*\)")
+_URI_RESERVED = frozenset(";/?:@&=+$,#")
+_HEX2_RE = re.compile(r"[0-9A-Fa-f]{2}")
+
+
+def _uri_decode(value: str, keep_reserved: bool):
+    """`decodeURIComponent`'s text (`decodeURI` keeps the escapes of `;/?:@&=+$,#`): every `%` is followed by two hex
+    digits and the bytes of a run are UTF-8, or the call raises a URIError and there is no value (None)."""
+    out, i = [], 0
+    while i < len(value):
+        if value[i] != "%":
+            out.append(value[i])
+            i += 1
+            continue
+        escapes = []
+        while i < len(value) and value[i] == "%":
+            if not _HEX2_RE.fullmatch(value[i + 1:i + 3]):
+                return None
+            escapes.append(value[i:i + 3])
+            i += 3
+        try:
+            decoded = bytes(int(e[1:], 16) for e in escapes).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        used = 0
+        for char in decoded:
+            width = len(char.encode("utf-8"))
+            out.append("".join(escapes[used:used + width]) if keep_reserved and char in _URI_RESERVED else char)
+            used += width
+    return "".join(out)
+
+
+def _js_percent(function: str, value: str):
+    """What `unescape`, `decodeURI` or `decodeURIComponent` gives for a literal, or None when it is not known."""
+    if "%" not in value:
+        return None
+    if function == "unescape":
+        decoded = PlagInterpJs.unescape(value)
+        return None if decoded is PlagInterpJs.UNKNOWN else decoded
+    return _uri_decode(value, keep_reserved=function == "decodeURI")
 _JS_CONCAT_RE = re.compile(rf"{_JS_Q}(?:\s*\+\s*{_JS_Q})+")
 _JS_LIT_RE = re.compile(_JS_Q)
 _JS_OPERAND_BEFORE = set("*/%-.")
@@ -134,12 +182,16 @@ class JsDecodeCalls(Pass):
             return PassResult()
         _found, skel, ends = _fresh(text, JS)
         edits = []
-        for pattern, decode in ((_JS_ATOB_RE, PlagEncode.decode_base64), (_JS_UNESCAPE_RE, PlagEncode.decode_percent)):
-            for m in pattern.finditer(skel):
-                if not _whole(ends, m, ("v",)):
-                    continue
-                decoded = decode(_js_value(text, m.start("v"), m.end("v")))
+        for m in _JS_ATOB_RE.finditer(skel):
+            if _whole(ends, m, ("v",)):
+                decoded = PlagEncode.decode_base64(_js_value(text, m.start("v"), m.end("v")))
                 if decoded is not None:
+                    edits.append((m.start(), m.end(), PlagJsLayer.quote(decoded)))
+        for m in _JS_UNESCAPE_RE.finditer(skel):
+            if _whole(ends, m, ("v",)):
+                value = _js_value(text, m.start("v"), m.end("v"))
+                decoded = _js_percent(m.group("fn"), value)
+                if decoded is not None and decoded != value:
                     edits.append((m.start(), m.end(), PlagJsLayer.quote(decoded)))
         return _result(text, edits, self.label, f"{len(edits)} value(s)")
 
@@ -325,6 +377,15 @@ def _vbs_value(text: str, start: int, end: int) -> str:
     return PlagVbs._unquote(text[start:end])
 
 
+def _real_character(call: str, char: str) -> bool:
+    """The character `Chr` or `ChrW` gives. `Chr` above 127 is a character of the machine's code page, and `ChrW` past
+    the basic plane or in the surrogate range is an error: neither is folded to a value cscript does not give."""
+    code = ord(char)
+    if call.lower().startswith("chrw"):
+        return code <= 0xFFFF and not 0xD800 <= code <= 0xDFFF
+    return code < 128
+
+
 class VbsChr(Pass):
     id = "vbs.chr"
     kind = Kind.FOLD
@@ -339,7 +400,7 @@ class VbsChr(Pass):
         edits = []
         for m in PlagVbs._CHR_RE.finditer(skel):
             char = PlagArith.to_char(text[m.start(1):m.end(1)])
-            if char is not None:
+            if char is not None and _real_character(text[m.start():m.end()], char):
                 edits.append((m.start(), m.end(), PlagVbs._quote(char)))
         return _result(text, edits, self.label, f"{len(edits)} character(s)")
 
@@ -384,19 +445,21 @@ class VbsStringCalls(Pass):
         for m in _VBS_SPLIT_JOIN_RE.finditer(skel):
             if _whole(ends, m, ("t", "s", "g")):
                 target, sep, glue = value(m, "t"), value(m, "s"), value(m, "g")
-                parts = list(target) if sep == "" else target.split(sep)
+                parts = [target] if sep == "" else target.split(sep)    # no delimiter: the whole string is one part
                 edits.append((m.start(), m.end(), PlagVbs._quote(glue.join(parts))))
         for m in _VBS_REVERSE_RE.finditer(skel):
             if _whole(ends, m, ("t",)):
                 edits.append((m.start(), m.end(), PlagVbs._quote(value(m, "t")[::-1])))
         for m in _VBS_REPLACE_RE.finditer(skel):
             if _whole(ends, m, ("t", "f", "r")):
-                edits.append((m.start(), m.end(),
-                              PlagVbs._quote(value(m, "t").replace(value(m, "f"), value(m, "r")))))
+                target, find = value(m, "t"), value(m, "f")
+                # An empty search string finds nothing to replace.
+                replaced = target if find == "" else target.replace(find, value(m, "r"))
+                edits.append((m.start(), m.end(), PlagVbs._quote(replaced)))
         for m in _VBS_MID_RE.finditer(skel):
-            if _whole(ends, m, ("t",)):
+            if _whole(ends, m, ("t",)) and int(m.group("a")) >= 1:      # Mid at position 0 is an error: no value
                 target = value(m, "t")
-                start = max(0, int(m.group("a")) - 1)        # VBScript indexes from 1
+                start = int(m.group("a")) - 1                # VBScript indexes from 1
                 length = m.group("b")
                 edits.append((m.start(), m.end(), PlagVbs._quote(
                     target[start:] if length is None else target[start:start + int(length)])))
@@ -407,8 +470,14 @@ class VbsStringCalls(Pass):
                 edits.append((m.start(), m.end(), PlagVbs._quote(cut)))
         for m in _VBS_CASE_RE.finditer(skel):
             if _whole(ends, m, ("t",)):
-                edits.append((m.start(), m.end(),
-                              PlagVbs._quote(PlagVbs._CASE_TRIM_OPS[m.group("m").lower()](value(m, "t")))))
+                name, target = m.group("m").lower(), value(m, "t")
+                if name in ("ucase", "lcase") and not target.isascii():
+                    continue                                 # the case of a letter past ASCII follows the machine
+                if name in ("trim", "ltrim", "rtrim"):       # only spaces: a tab or a newline at an end stays
+                    folded = target.strip(" ") if name == "trim" else target.lstrip(" ") if name == "ltrim" else target.rstrip(" ")
+                else:
+                    folded = PlagVbs._CASE_TRIM_OPS[name](target)
+                edits.append((m.start(), m.end(), PlagVbs._quote(folded)))
         return PlagLiteral.disjoint(edits)
 
     def apply(self, text, ctx):
