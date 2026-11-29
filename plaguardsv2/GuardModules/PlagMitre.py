@@ -14,6 +14,7 @@ TECHNIQUE_NAMES = {
     "T1027": "Obfuscated Files or Information",
     "T1027.009": "Obfuscated Files or Information: Embedded Payloads",
     "T1027.010": "Obfuscated Files or Information: Command Obfuscation",
+    "T1027.013": "Obfuscated Files or Information: Encrypted/Encoded File",
     "T1033": "System Owner/User Discovery",
     "T1036.002": "Masquerading: Right-to-Left Override",
     "T1047": "Windows Management Instrumentation",

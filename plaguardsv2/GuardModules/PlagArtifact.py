@@ -88,6 +88,8 @@ class ChildSpec:
     template: str = MARKER_SLOT
     # State the child starts from: a `cmd /c` inherits the parent's variables.
     inherit: dict | None = None
+    # What the stage was reached with, beyond how: the key and algorithm that decrypted it.
+    facts: dict | None = None
 
 
 @dataclass
@@ -108,6 +110,7 @@ class Artifact:
     rounds: int = 0
     converged: bool = True
     inherit: dict = field(default_factory=dict)
+    facts: dict = field(default_factory=dict)
     _digest: tuple = field(default=(None, ""), repr=False, compare=False)
 
     @property

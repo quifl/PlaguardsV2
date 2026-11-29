@@ -194,6 +194,37 @@ for a layer), and what it cannot follow is given up whole and forgotten.
   finding beside its payload hash, the layers table says what the file is, and the assessment lists it as a carried
   file. It does not say a carried file runs: that stays with the stages that are text.
 
+### Engine: stages kept behind a key the script holds
+
+- **A stage encrypted with a key the script carries is opened.** AES (128, 192, 256 bit), TripleDES and DES in CBC and
+  ECB mode with PKCS7, zero or no padding, RC4 and a repeating XOR. The key is read where the script writes it (a
+  string, Base64 or hex text, a list of byte values, a range, the MD5, SHA-1 or SHA-256 of a password string, a number
+  beside `-bxor`); the data is Base64 (also wrapped), hex or a list of bytes; the IV is the front of the data, zeros, the
+  key or a value the script holds. A key is tried on the first bytes of a run and finished only if they come out as text
+  or a file, and what comes out must read as what a script carries: padding that is whole and exact, text that is nearly
+  all printable with no control characters (UTF-8, or UTF-16 as PowerShell writes it), or a whole file, and long enough
+  that chance cannot make it. Compressed text is inflated once.
+- **The IV is not guessed.** Every block after the first decrypts the same whatever the IV is, so a key shows itself
+  there, and the IV is then the one that makes the first block read as text. A control character in a plaintext, which
+  a wrong IV leaves, rejects it. If two values the script holds both fit, nothing is opened, and the data is not read as
+  if its first block were the IV. Eight-byte blocks (DES, TripleDES) leave a chance that an IV the
+  script does not show gives eight printable bytes: it happened once in the 99 such texts of the PowerShell check that
+  carry their IV in front of the data. The rest of that text was right, and the layer says which IV it used.
+- **What it reports.** The stage is a layer reached by a *decrypt* edge, with the algorithm and where the key came from;
+  the key and IV are one *Embedded key* finding in the layer that holds them (ATT&CK T1027.013); the canonical JSON
+  carries them under `facts`; and the assessment says "Decrypts a further stage with a key the script itself holds".
+  Nothing is run, written or sent.
+- **SecureString, certutil blocks, a script's own Base64 alphabet.** A `ConvertFrom-SecureString -Key` blob next to its
+  key is opened to the string it protects (the form protected without a key belongs to one user and machine, and is
+  left as written). A `-----BEGIN ...-----` block that holds text or a file is decoded as `certutil -decode` does; a real
+  certificate or key holds neither and is left alone. Base64 written with a string of 64 different characters of the
+  script's own is translated and decoded.
+- **Held to real PowerShell.** 1,500 ciphertexts and SecureString blobs made by Windows PowerShell 5.1 with random keys
+  and IVs: the cipher functions and the SecureString format agree on every one, and the whole pass, finding the key and
+  IV in a script text that holds them as a script does, agrees on 1,499 (the one is the eight-byte case above).
+- **Limits.** A key the script does not hold stays unknown: one it fetches, reads from a file or derives with a key
+  function (PBKDF2). A file that a batch script builds line by line with `echo` is not rebuilt.
+
 ### Indicators: a shape is not enough
 
 Measured on 50 scripts that ship with Windows: 65 "domains", 42 of them

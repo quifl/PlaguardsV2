@@ -83,6 +83,7 @@ TYPE_LABEL = {
     "sample_hash": "Sample SHA-256",
     "payload_hash": "Payload SHA-256",
     "embedded_file": "Embedded file",
+    "embedded_key": "Embedded key",
 }
 
 _env = Environment(

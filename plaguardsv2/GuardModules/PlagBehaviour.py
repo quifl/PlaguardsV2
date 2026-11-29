@@ -50,12 +50,13 @@ DOWNLOAD = ("download", "Downloads content from the network.", 25)
 DYNAMIC_CODE = ("dynamic-code", "Builds code at run time and runs it.", 10)
 UPLOAD = ("upload", "Sends data to a remote address.", 15)
 HIDDEN_STAGE = ("hidden-stage", "Carries a further stage inside encoded text and runs it.", 15)
+ENCRYPTED_STAGE = ("encrypted-stage", "Decrypts a further stage with a key the script itself holds.", 20)
 # A file the script carries is not known to be run: it is read, and that is all that is said of it.
 EMBEDDED_FILE = ("embedded-file", "Carries a file inside encoded text: an executable, an archive or a document.", 15)
 
 POINTS = {**{row[0]: row[3] for row in TABLE}, DOWNLOAD_AND_RUN[0]: DOWNLOAD_AND_RUN[2], DOWNLOAD[0]: DOWNLOAD[2],
           DYNAMIC_CODE[0]: DYNAMIC_CODE[2], UPLOAD[0]: UPLOAD[2], HIDDEN_STAGE[0]: HIDDEN_STAGE[2],
-          EMBEDDED_FILE[0]: EMBEDDED_FILE[2]}
+          EMBEDDED_FILE[0]: EMBEDDED_FILE[2], ENCRYPTED_STAGE[0]: ENCRYPTED_STAGE[2]}
 
 
 # ---- flows ---------------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from . import (
     PlagBinary,
     PlagBinding,
     PlagConfig,
+    PlagDecrypt,
     PlagDeobfus,
     PlagEncode,
     PlagEnrich,
@@ -185,6 +186,13 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
     sources: dict[tuple[str, str], set] = {}
     unscanned = 0
     for art in layered.artifacts:
+        decryption = (art.facts or {}).get("decryption")
+        if decryption and art.parent_id is not None:
+            key = PlagDecrypt.key_finding(decryption, layered.layer_path(art.id))
+            groups.append([key])
+            producers.setdefault((key.type, key.value.lower()), []).append(layered.artifact(art.parent_id))
+            lines[(art.parent_id, key.type, key.value.lower())] = 0
+            sources.setdefault((key.type, key.value.lower()), set()).add("original")
         if isinstance(art.content, bytes):
             group = PlagBinary.scan(art.content)        # a file the script carried: described, and its strings read
             if group:

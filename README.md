@@ -183,6 +183,28 @@ A script with a `src` is noted and never fetched.
 `cmd /c ...` or `mshta vbscript:...` through `WScript.Shell` `.Run` or `.Exec`
 gets that stage as its own layer.
 
+**Stages kept behind a key.** A script that decrypts a stage carries what it
+decrypts with, and PlaguardsV2 uses it: AES (128, 192 and 256 bit), TripleDES
+and DES in CBC and ECB mode with PKCS7, zero or no padding, RC4 and a repeating
+XOR. The key is read where the script writes it (a string, Base64 or hex text, a
+list of byte values, a range such as `1..16`, the MD5, SHA-1 or SHA-256 of a
+password string, a number next to `-bxor`), the data as Base64 (also wrapped),
+hex or a list of bytes, and the IV from the front of the data, as zeros, as the
+key or as a value the script holds. What a key opens counts only if it reads as
+what a script carries: padding that is whole and exact, text that is nearly all
+printable with no control characters, or a whole file, and long enough that
+chance cannot make it (24 bytes for a block cipher, 32 for RC4 and XOR). The
+layer is reached by a *decrypt* edge, the key and IV are listed as an *Embedded
+key* finding in the layer that holds them, and the assessment says so. A
+`SecureString` protected with `-Key` is opened the same way. A block between
+`-----BEGIN ...-----` and `-----END ...-----` lines is decoded as `certutil
+-decode` does when it holds text or a file (a real certificate holds neither),
+and Base64 written with an alphabet of the script's own (a string of 64
+different characters) is translated and decoded. A key the script does not
+hold is not found: one it fetches, reads from a file or derives with a key
+function (PBKDF2) leaves the data as written, and so does a `SecureString`
+protected without a key (it opens only for the user and machine that made it).
+
 **Logs and raw data.** A line that is entirely a Base64 blob or a list of
 character codes is decoded in place.
 
@@ -224,6 +246,14 @@ that this layer never sets may be the other layer's, so it is unknown rather
 than empty. Where cscript's answer depends on the machine (the decimal
 separator, the words `True` and `False`, a character above 127 from `Chr`) the
 value is left unknown.
+
+A decryption is read without knowing the IV, and a wrong IV spoils only the
+first block, so the IV is the one that makes that block read as text. If two
+values the script holds both do, nothing is opened. DES and TripleDES have
+blocks of eight bytes, so a text whose IV is in front of the data can have its
+first eight bytes read with a wrong IV that gave printable bytes by chance (it
+happened once in 99 such texts in the PowerShell check): the rest of the text is
+right, and the layer says which IV it used.
 
 A value reported as **conditional** is one of up to eight that a condition the
 script does not decide could give; the others are listed beside it. It is a

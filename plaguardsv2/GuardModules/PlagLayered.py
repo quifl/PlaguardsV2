@@ -671,7 +671,7 @@ class _Run:
             id=new_id, parent_id=parent.id, language=language, content=content,
             encoding=spec.encoding, origin_edge=spec.edge, edge_detail=spec.detail, depth=depth,
             marker=marker(new_id), source_span=_show_markers(spec.source_span),
-            inherit=dict(spec.inherit or {}),
+            inherit=dict(spec.inherit or {}), facts=dict(spec.facts or {}),
         )
         self.decoded_total += size
         self.echoes[child.id] = echo
@@ -786,6 +786,7 @@ def canonical(result: LayeredResult, findings=(), suppressed=()) -> dict:
             "flags": sorted(art.flags), "rounds": art.rounds, "converged": art.converged,
             "layer_path": result.layer_path(art.id),
             **({"binary": PlagBinary.facts(art.content)} if isinstance(art.content, bytes) else {}),
+            **({"facts": art.facts} if art.facts else {}),
         } for art in result.artifacts],
         "transforms": [{
             "artifact_id": t.artifact_id, "pass_id": t.pass_id, "kind": t.kind, "name": t.name,

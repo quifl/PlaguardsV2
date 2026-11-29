@@ -137,7 +137,7 @@ _WRAPPED_PROBE_RE = re.compile(r"^[ \t]*[A-Za-z0-9+/]{32,}={0,2}[ \t]*\r?$", re.
 MIN_LINE = 32
 
 
-def _wrapped_runs(text: str) -> list[tuple[str, int, int]]:
+def _wrapped_runs(text: str, minimum: int = 172) -> list[tuple[str, int, int]]:
     """(run, start, end) for every Base64 block wrapped over two or more lines of one width, joined into one
     run. One pass over the lines; a text with no line of the right shape is not split at all."""
     if _WRAPPED_PROBE_RE.search(text) is None:
@@ -148,7 +148,7 @@ def _wrapped_runs(text: str) -> list[tuple[str, int, int]]:
 
     def close(end: int) -> None:
         nonlocal block, width
-        if len(block) >= 2 and sum(len(piece) for piece in block) >= 172:
+        if len(block) >= 2 and sum(len(piece) for piece in block) >= minimum:
             found.append(("".join(block), first, end))
         block, width = [], 0
 
@@ -202,6 +202,12 @@ def _byte_list(run: str) -> bytes | None:
         values.append(value)
     return bytes(values)
 
+
+# The readers the key finder shares with this scan (PlagKeyFinder).
+wrapped_runs = _wrapped_runs
+decode_b64 = _b64
+decode_hex = _hex
+decode_byte_list = _byte_list
 
 _FORMS = (
     (_B64_RUN_RE, _b64, "Base64 text", 4 / 3),

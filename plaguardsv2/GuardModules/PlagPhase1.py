@@ -13,6 +13,7 @@ from . import (
     PlagBinaryStage,
     PlagCmdParse,
     PlagContainers,
+    PlagDecryptPass,
     PlagDeobfus,
     PlagInterpJs,
     PlagInterpPass,
@@ -64,6 +65,9 @@ def build_registry() -> Registry:
         registry.register(p)
     # A file a script carries (an executable, an archive, a document) is a layer of bytes, described and never run.
     for p in PlagBinaryStage.passes():
+        registry.register(p)
+    # A stage kept behind a key the script holds, a SecureString, a certutil block or the script's own Base64 alphabet.
+    for p in PlagDecryptPass.passes():
         registry.register(p)
 
     # The shell handoffs read PowerShell, and the command lines a JScript or

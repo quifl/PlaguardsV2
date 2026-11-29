@@ -27,7 +27,7 @@ RUNS_CODE = frozenset({"Invoke-Expression / IEX usage", "Reflective assembly/cod
 _EDGE_WORDS = {"HANDOFF": "handed off", "DECODE": "decoded", "DECOMPRESS": "decompressed", "DECRYPT": "decrypted",
                "EXTRACT": "extracted"}
 # A stage reached this way was carried inside the text of its parent rather than named in it.
-_HIDING_EDGES = frozenset({"DECODE", "DECOMPRESS", "DECRYPT"})
+_HIDING_EDGES = frozenset({"DECODE", "DECOMPRESS"})
 
 _BEHAVIOURS = PlagBehaviour.TABLE
 _DOWNLOAD_AND_RUN = PlagBehaviour.DOWNLOAD_AND_RUN
@@ -36,6 +36,7 @@ _DYNAMIC_CODE = PlagBehaviour.DYNAMIC_CODE
 _UPLOAD = PlagBehaviour.UPLOAD
 _HIDDEN_STAGE = PlagBehaviour.HIDDEN_STAGE
 _EMBEDDED_FILE = PlagBehaviour.EMBEDDED_FILE
+_ENCRYPTED_STAGE = PlagBehaviour.ENCRYPTED_STAGE
 BINARY = Lang.BINARY
 
 # What to do next, by the kind of finding. Never a value: those belong to the evidence.
@@ -51,6 +52,7 @@ NEXT_STEPS = {
     "hash_sha256": "Search endpoint and file-share records for files with these hashes.",
     "payload_hash": "Search endpoint and file-share records for files with these hashes, and look them up with your own sources.",
     "embedded_file": "Take the file out of a copy of the script and examine it in an isolated environment; its hash is listed with the payload hashes.",
+    "embedded_key": "Use this key to open other stages of the same family, and search your samples and detections for it: a key that is reused ties scripts to one author.",
     "registry_key": "Check whether the keys exist on the hosts that ran the script, and what each one holds.",
     "scheduled_task": "Look for these tasks on the hosts that ran the script, and review what they start.",
     "service_name": "Look for these services on the hosts that ran the script, and review what they start.",
@@ -165,6 +167,11 @@ def _behaviours(live: list, stages: list[dict], layers: dict) -> list[dict]:
         found.append({"id": _HIDDEN_STAGE[0], "statement": _HIDDEN_STAGE[1],
                       "evidence": _unique(f"layer {s['id']} ({s['language']}), {s['how']}" for s in hiding),
                       "techniques": ["T1027", "T1140"]})
+    encrypted = [stage for stage in stages if stage.get("edge") == "DECRYPT"]
+    if encrypted:
+        found.append({"id": _ENCRYPTED_STAGE[0], "statement": _ENCRYPTED_STAGE[1],
+                      "evidence": _unique(f"layer {s['id']} ({s['language']}), {s['how']}" for s in encrypted),
+                      "techniques": ["T1027.013", "T1140"]})
     carried = [stage for stage in stages if stage["language"] == BINARY]
     if carried:
         facts = {art.get("id"): art.get("binary") or {} for art in layers.get("artifacts") or []}
