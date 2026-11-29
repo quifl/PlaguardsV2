@@ -22,6 +22,7 @@ from . import PlagCryptoKit, PlagPayloads
 MAX_LITERALS = 80              # string literals turned into keys
 MAX_DISTINCT_LITERALS = 50_000  # string literals looked at to choose them from
 MAX_KEYS = 240
+MAX_NUMERIC_KEYS = 40           # of them, the lists of numbers, the ranges and the numbers beside an XOR
 MAX_BLOBS = 8
 MIN_BLOB_BYTES = 32            # two blocks of AES: one for the IV that may lead the data, one to decrypt
 HEAD_BYTES = 192               # how much of a blob is decoded before a key has opened it
@@ -94,13 +95,29 @@ def _literal_values(text: str) -> list[str]:
 
 
 def keys(text: str) -> list[Key]:
-    """Every key candidate a text holds, each once, at most MAX_KEYS."""
+    """Every key candidate a text holds, each once, at most MAX_KEYS. Lists of numbers, ranges and the numbers beside an XOR come
+    first: there are few of them, they are keys more often than a string is, and a script with a hundred strings must not lose them."""
     found: dict[bytes, Key] = {}
 
-    def add(data: bytes, form: str) -> None:
-        if MIN_KEY <= len(data) <= MAX_KEY and data not in found and len(found) < MAX_KEYS:
+    def add(data: bytes, form: str, limit: int = MAX_KEYS) -> None:
+        if MIN_KEY <= len(data) <= MAX_KEY and data not in found and len(found) < limit:
             found[data] = Key(data, form)
 
+    window = text[:MAX_SCAN_CHARS]
+    for match in _XOR_CONSTANT_RE.finditer(window):
+        value = _number(match.group(1))
+        if 0 < value < 256 and bytes([value]) not in found and len(found) < MAX_NUMERIC_KEYS:
+            found[bytes([value])] = Key(bytes([value]), "a number the script XORs with")
+    for match in _LIST_RE.finditer(window):
+        if match.end() - match.start() > 6 * MAX_KEY:
+            continue                                  # too long to be a key: it is data
+        values = [_number(token) for token in re.split(r"\s*,\s*", match.group(0))]
+        if all(v < 256 for v in values):
+            add(bytes(values), "a list of byte values", MAX_NUMERIC_KEYS)
+    for match in _RANGE_RE.finditer(window):
+        low, high = int(match.group(1)), int(match.group(2))
+        if low < high < 256 and high - low + 1 >= MIN_KEY:
+            add(bytes(range(low, high + 1)), "a range of numbers", MAX_NUMERIC_KEYS)
     for value in _literal_values(text):
         raw = value.encode("utf-8")
         add(raw, "a string literal")
@@ -115,20 +132,6 @@ def keys(text: str) -> list[Key]:
             add(digest, f"the {name} of a string literal")
         if 4 <= len(value) <= 16 and value.isascii():
             add(value.encode("utf-16-le"), "a string literal read as UTF-16")
-    for match in _LIST_RE.finditer(text[:MAX_SCAN_CHARS]):
-        if match.end() - match.start() > 6 * MAX_KEY:
-            continue                                  # too long to be a key: it is data
-        values = [_number(token) for token in re.split(r"\s*,\s*", match.group(0))]
-        if all(v < 256 for v in values):
-            add(bytes(values), "a list of byte values")
-    for match in _RANGE_RE.finditer(text[:MAX_SCAN_CHARS]):
-        low, high = int(match.group(1)), int(match.group(2))
-        if low < high < 256 and high - low + 1 >= MIN_KEY:
-            add(bytes(range(low, high + 1)), "a range of numbers")
-    for match in _XOR_CONSTANT_RE.finditer(text[:MAX_SCAN_CHARS]):
-        value = _number(match.group(1))
-        if 0 < value < 256:
-            found.setdefault(bytes([value]), Key(bytes([value]), "a number the script XORs with"))
     return list(found.values())
 
 

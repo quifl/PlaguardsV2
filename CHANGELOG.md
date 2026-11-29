@@ -262,6 +262,11 @@ for a layer), and what it cannot follow is given up whole and forgotten.
   if its first block were the IV. Eight-byte blocks (DES, TripleDES) leave a chance that an IV the
   script does not show gives eight printable bytes: it happened once in the 99 such texts of the PowerShell check that
   carry their IV in front of the data. The rest of that text was right, and the layer says which IV it used.
+- **Where it looks.** A stream cipher is a loop of steps for every key, so RC4 and XOR are tried only in a script that
+  shows one (an XOR, the name RC4 or ARCFOUR, the 256 of an RC4 table, a caret in JScript), and RC4 only on bytes as
+  evenly spread as encrypted ones. Numbers a script XORs with, lists and ranges of numbers come before strings in the
+  list of keys, so a script with hundreds of strings does not lose them. Over 350 stock scripts (11 MB) the whole
+  search takes about 5 seconds of CPU.
 - **What it reports.** The stage is a layer reached by a *decrypt* edge, with the algorithm and where the key came from;
   the key and IV are one *Embedded key* finding in the layer that holds them (ATT&CK T1027.013); the canonical JSON
   carries them under `facts`; and the assessment says "Decrypts a further stage with a key the script itself holds".

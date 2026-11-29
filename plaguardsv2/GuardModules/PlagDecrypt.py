@@ -14,7 +14,10 @@ zeros, the key, a value of its own). Nothing is run, written or sent; a key foun
 """
 from __future__ import annotations
 
+import math
+import re
 import time
+from collections import Counter
 from dataclasses import dataclass
 
 from . import PlagCryptoKit, PlagKeyFinder, PlagPlain
@@ -22,6 +25,16 @@ from .PlagGrep import Finding
 
 BUDGET_SECONDS = 1.0
 PROBE_BLOCKS = 6                       # blocks of a run decrypted to see whether a key is the key
+MAX_STREAM_KEYS = 96
+# What the code of a stream cipher holds: an XOR, or the name RC4 (or ARCFOUR) or the 256 of its table. A text with none of them
+# is not trying one on its data, and trying one key after another on every run of every script is the most expensive thing this
+# module could do (RC4 is a loop of 256 steps for each key). Repeating-key XOR of text is orderly, RC4's output is not. A block
+# cipher needs no such word: a key of a valid size beside a run that is aligned to the block is evidence enough, and the plaintext
+# judge decides.
+_XOR_EVIDENCE_RE = re.compile(r"bxor|\bxor\b", re.IGNORECASE)
+_XOR_EVIDENCE_JS_RE = re.compile(r"bxor|\bxor\b|\^", re.IGNORECASE)                       # JScript's XOR is a caret
+_RC4_EVIDENCE_RE = re.compile(r"rc4|arcfour|\b256\b|0\s*\.\.\s*255", re.IGNORECASE)
+ENTROPY_SHARE = 0.85                  # of the most a sample can show; 20,000 random heads of each size never fell below it
 
 _NAMES = {"RC4": "RC4", "XOR": "repeating-key XOR"}
 
@@ -44,22 +57,42 @@ class Opened:
         return _NAMES.get(self.algorithm, self.algorithm)
 
 
-def open_runs(text: str, budget: float = BUDGET_SECONDS) -> list[Opened]:
+def structured(head: bytes) -> bool:
+    """Is this too orderly to be the start of ciphertext? Encrypted bytes (and compressed ones) use the whole alphabet of bytes about
+    evenly, so their entropy is close to the most a sample of that size can show; a certificate, an image, a serialised object or a
+    table is lower, and no key is worth trying on it."""
+    if len(head) < 16:
+        return False
+    counts = Counter(head)
+    entropy = -sum(n / len(head) * math.log2(n / len(head)) for n in counts.values())
+    return entropy < ENTROPY_SHARE * math.log2(len(head))
+
+
+def open_runs(text: str, budget: float = BUDGET_SECONDS, language: str = "") -> list[Opened]:
     """Every run of `text` that a key the text holds opens, in text order; at most one reading of each run."""
     blobs = PlagKeyFinder.blobs(text)
     if not blobs:
         return []
-    candidates = PlagKeyFinder.keys(text)
-    if not candidates:
-        return []
     deadline = time.monotonic() + budget
+    xor = (_XOR_EVIDENCE_JS_RE if language == "javascript" else _XOR_EVIDENCE_RE).search(text) is not None
+    rc4 = _RC4_EVIDENCE_RE.search(text) is not None
+    candidates: list | None = None                    # looked for when a run is worth it, not before
     found: list[Opened] = []
     for blob in blobs:
         if time.monotonic() > deadline:
             break
         if PlagPlain.head_plausible(blob.head):
             continue                   # text or a file already: nothing is hiding it but an encoding
-        opened = _block(blob, candidates, deadline) or _stream(blob, candidates, deadline)
+        # What is too orderly to be the output of a block cipher or of RC4 can still be text XORed with a short key.
+        orderly = structured(blob.head)
+        streams = (() if orderly or not rc4 else (("RC4", PlagCryptoKit.rc4),)) + ((("XOR", PlagCryptoKit.xor),) if xor else ())
+        if orderly and not streams:
+            continue
+        if candidates is None:
+            candidates = PlagKeyFinder.keys(text)
+        if not candidates:
+            break
+        opened = (None if orderly else _block(blob, candidates, deadline)) or (_stream(blob, candidates, deadline, streams) if streams else None)
         if opened is not None:
             found.append(opened)
     return sorted(found, key=lambda item: item.start)
@@ -164,10 +197,10 @@ def _try_prefixed(blob, algorithm, key, size, raw, head) -> Opened | None:
                   key.data, key.form, data[:size], "the first block of the data", blob.form)
 
 
-def _stream(blob: PlagKeyFinder.Blob, candidates: list, deadline: float) -> Opened | None:
+def _stream(blob: PlagKeyFinder.Blob, candidates: list, deadline: float, streams: tuple) -> Opened | None:
     head = blob.head[:64]
-    for name, cipher in (("RC4", PlagCryptoKit.rc4), ("XOR", PlagCryptoKit.xor)):
-        for key in candidates:
+    for name, cipher in streams:
+        for key in candidates[:MAX_STREAM_KEYS]:
             if time.monotonic() > deadline:
                 return None
             if not PlagPlain.head_plausible(cipher(key.data, head)):

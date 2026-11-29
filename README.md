@@ -204,6 +204,10 @@ different characters) is translated and decoded. A key the script does not
 hold is not found: one it fetches, reads from a file or derives with a key
 function (PBKDF2) leaves the data as written, and so does a `SecureString`
 protected without a key (it opens only for the user and machine that made it).
+RC4 and a repeating XOR are tried only where the script shows one (an XOR, the
+name RC4 or ARCFOUR, the 256 of an RC4 table, a caret in JScript), and RC4 only
+on bytes as evenly spread as encrypted ones; a script with none of those is not
+searched for a stream cipher, which keeps a large script fast.
 
 **Logs and raw data.** A line that is entirely a Base64 blob or a list of
 character codes is decoded in place.

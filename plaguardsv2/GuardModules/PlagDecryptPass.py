@@ -69,7 +69,7 @@ class KeyedDecrypt(_Opening):
     label = "opened a stage with a key the script holds"
 
     def found(self, text, ctx):
-        return PlagDecrypt.open_runs(text)
+        return PlagDecrypt.open_runs(text, language=getattr(ctx.artifact, "language", ""))
 
     def spec(self, item, text, ctx):
         detail = f"{item.label}, key from {item.key_form}" + (f", then {item.plain.then}" if item.plain.then else "")
