@@ -2,10 +2,12 @@
 from ..regex_utils import abbreviated_flag
 
 RULES = [
-    dict(id="PG-T1059-001", name="Invoke-Expression / IEX usage", confidence="high", pattern=r"\b(?:Invoke-Expression|IEX)\b",
+    dict(id="PG-T1059-001", name="Invoke-Expression / IEX usage", confidence="high",
+         keywords=("invoke-expression", "iex"), pattern=r"\b(?:Invoke-Expression|IEX)\b",
          mitre=["T1059.001"], severity="medium",
          description="Dynamically evaluates a string as PowerShell code."),
     dict(id="PG-T1059-002", name="Hidden/bypass execution flags", confidence="medium",
+         keywords=("hidden", "-nop", "-noni", "bypass"),
          pattern=r"-(?:W(?:indowStyle)?\s+Hidden|NoP(?:rofile)?|NonI(?:nteractive)?|Ep\s+Bypass|ExecutionPolicy\s+Bypass)",
          mitre=["T1059.001", "T1564.003"], severity="medium",
          description="Flags commonly used to run PowerShell silently and skip prompts."),

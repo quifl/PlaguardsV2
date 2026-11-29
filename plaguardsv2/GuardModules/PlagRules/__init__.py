@@ -91,6 +91,9 @@ def problems(rules=SIGNATURES) -> list[str]:
         if rule.get("id") in seen:
             found.append(f"{label}: the id is used twice")
         seen.add(rule.get("id"))
+        words = rule.get("keywords")
+        if words is not None and (not words or any(not isinstance(w, str) or not w or w != w.lower() for w in words)):
+            found.append(f"{label}: keywords are lower-case words, at least one")
         if rule.get("confidence") not in CONFIDENCES:
             found.append(f"{label}: confidence {rule.get('confidence')!r}")
         if rule.get("severity") not in SEVERITIES:

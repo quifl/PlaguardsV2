@@ -194,6 +194,19 @@ for a layer), and what it cannot follow is given up whole and forgotten.
   finding beside its payload hash, the layers table says what the file is, and the assessment lists it as a carried
   file. It does not say a carried file runs: that stays with the stages that are text.
 
+### Speed
+
+- **Rules are looked for faster.** A rule can name words that every text it matches holds, and its pattern is run only
+  when the text holds one of them (a plain search of lower-cased text is a few milliseconds a megabyte; a
+  case-insensitive pattern with alternatives is a hundred). The 19 new rules would have added a second to a 1 MB scan;
+  with the words, a scan of all 42 rules costs what the 23 did before. A test builds a text for every way each pattern
+  can match and checks that it holds one of the rule's words, so a rule cannot go quiet through a word that was missed.
+- **The PowerShell interpreter pass no longer reads every variable for every statement.** It looked through the whole
+  table of known values at each statement (quadratic in the size of the script) to find the few it had set: a 1 MB
+  script spent 7 s there and spends under 1 s. Output is unchanged.
+- **Measured against the base checkout, layered, CPU time:** 5 MB synthetic script 19.1 s to 20.1 s (+5%), 1 MB corpus
+  scripts 4.6 s to 5.1 s (+11%), 1 MB synthetic script 5.0 s to 5.9 s (+18%); the legacy pipeline 2.9 s to 2.4 s.
+
 ### Engine: stages kept behind a key the script holds
 
 - **A stage encrypted with a key the script carries is opened.** AES (128, 192, 256 bit), TripleDES and DES in CBC and

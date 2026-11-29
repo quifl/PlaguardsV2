@@ -5,6 +5,7 @@ _MARSHAL = "Runtime" + ".InteropServices.Marshal"
 
 RULES = [
     dict(id="PG-T1140-002", name="SecureString/Marshal execution bridge", confidence="medium",
+         keywords=("securestringtobstr", "ptrtostringauto"),
          pattern=rf"\[(?:System\.)?{_MARSHAL}\]::(?:SecureStringToBSTR|PtrToStringAuto)",
          mitre=["T1140", "T1059.001"], severity="high",
          description="Routes a decoded string through the SecureString/Marshal interop bridge, "

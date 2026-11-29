@@ -913,9 +913,17 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                              description="The name of a Windows service the script creates. "
                                          "Hunt for it by name across the estate."), m.start())
 
+        lowered = None
         for sig in _COMPILED_SIGNATURES:
             if not PlagRules.applies(sig, language):
                 continue
+            words = sig.get("keywords")
+            if words:
+                # A word every match holds, looked for before the pattern is: a plain search over lower-cased text is a
+                # few milliseconds a megabyte, a case-insensitive pattern with alternatives is a hundred.
+                lowered = lowered if lowered is not None else raw_text.lower()
+                if not any(word in lowered for word in words):
+                    continue
             for m in sig["regex"].finditer(raw_text):
                 add(Finding(
                     type="signature",

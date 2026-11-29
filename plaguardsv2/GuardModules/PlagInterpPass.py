@@ -53,7 +53,8 @@ class PsInterpret(Pass):
                 new, found = _substitute(statement, known)
                 count += found
             rewritten.append(new + separator)
-            known = {k: v for k, v in state.items() if k in getattr(state, "interpreted", ()) and _fits(v)}
+            # Only the few names the interpreter set matter: reading the whole table for each statement is quadratic.
+            known = {k: state[k] for k in getattr(state, "interpreted", ()) if k in state and _fits(state[k])}
         if not count or statements >= PlagTrace.MAX_STATEMENTS:
             seen.add(key)                                   # (past the cap the walk did not see every statement)
             return PassResult()
