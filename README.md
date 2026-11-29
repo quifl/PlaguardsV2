@@ -591,6 +591,83 @@ the URL fragment, which browsers never send to a server, and the page cannot
 contact any other host. With Docker, run the fetch before
 `docker compose up --build`.
 
+### AI assistant
+
+A model can explain an analysis in plain words, review its findings and answer
+questions about it. It is off until you add a profile, and nothing is sent until
+you press a button on a result page. What it says is kept with the analysis as a
+note, labelled as not verified. It is not part of the findings, the score or any
+export, and nothing in the tool reads it back as evidence.
+
+**Which models.** A profile names an address that speaks the OpenAI chat
+protocol (most hosted providers and every local model server do) or Anthropic's
+messages protocol, a model, and how the key is sent. **Settings, AI assistant**
+starts a profile from a preset and every field stays editable, because providers
+change addresses and model names:
+
+| Kind | Presets |
+|---|---|
+| Frontier models | OpenAI, Anthropic Claude, Google Gemini, xAI Grok, Mistral |
+| Chinese providers | DeepSeek, Alibaba Qwen (DashScope), Moonshot Kimi, Zhipu GLM, Baidu ERNIE, ByteDance Doubao, MiniMax, Tencent Hunyuan, SiliconFlow |
+| Open-source models, hosted | Groq, OpenRouter, Together AI, Fireworks, Hugging Face, NVIDIA NIM, Cerebras, GitHub Models, DeepInfra |
+| On this computer or network | Ollama, LM Studio, llama.cpp server, vLLM, Jan |
+| Your own account | Claude Code, Codex CLI, Gemini CLI or any command, through the bridge below |
+| Any endpoint | Any address that speaks one of the two protocols (Azure OpenAI too: send the key in the `api-key` header) |
+
+*Test* asks a profile's model one fixed question and *Models* lists what the
+address offers; neither sends anything about an analysis. A model on the
+internet must be reached over https; one on this computer or a private network
+may use http. Addresses of the clouds' metadata services are refused.
+
+**Keys.** Saved in Settings (the local database, like the threat-intel keys), or
+read from an environment variable named in the profile or
+`PLAGUARDSV2_AI_KEY_<ID>`. A key is never shown again, logged, or sent anywhere
+but the profile's own address, and a redirect is not followed with it.
+
+**What a model may see** is set for each profile: *summary* (the stages, the
+behaviours and techniques, what could not be read, counts: no value and no
+script), *redacted* (the script and findings with every indicator replaced by a
+token such as `[REDACTED-URL-1]`), *defanged*, or *full*. A model on the internet
+starts as *redacted* and one on this computer or network as *full*. The file
+name, your name, your keys and the paths of this installation are never sent.
+Control and invisible characters in the script are written out, and the script
+sits between markers that carry a random word chosen for that one request, with
+the instruction that it is data and never to be followed.
+
+**Asking.** On a result page, *Explain this script*, *Review the findings* or a
+question of your own. For a model on the internet the page first shows how many
+characters would go, to which host, which model, what they hold, and the exact
+text; nothing is sent until you confirm. A model on this computer or network is
+asked at once. Answers are plain text, a request has a time limit you set, a
+busy provider (429) or a failing one (5xx) is asked again twice, and two
+questions at most wait at once. From the command line: `ai presets`,
+`ai add PRESET`, `ai profiles`, `ai test`, `ai ask ANALYSIS_ID`.
+
+**Models on this computer.** Ollama (`ollama pull llama3.2`, preset *Ollama*),
+LM Studio (start its local server, preset *LM Studio*), the llama.cpp server
+(`llama-server -m model.gguf --port 8080`, preset *llama.cpp server*) and vLLM
+need no key. Small models answer slowly and may follow the instructions less
+well: raise the time limit in the profile and lower the amount of text to send.
+
+**Your own account, through a bridge.** PlaguardsV2 talks to models over HTTP
+and never starts a program. `bridges/llm_bridge.py` gives a command that uses
+your own login an address on this computer:
+`python bridges/llm_bridge.py --port 8765 -- claude -p --tools ""`. It writes
+the conversation to the command's standard input and returns its output; the
+command is fixed when the bridge starts, no shell is used, it listens on
+127.0.0.1 only, refuses a request with an Origin header (a web page), and runs
+one request at a time. What it passes on is an analysis of a file you are
+investigating, and an agent can act on what it reads: start the command with its
+tools turned off (for Claude Code, `--tools ""`), and check what your provider's
+terms allow before you route an account this way.
+
+**What to keep in mind.** A model can be wrong, and a script can try to talk to
+it: the answer is a lead to check against the findings, not a verdict. Free
+services limit requests (one free endpoint tried while this was written
+answered HTTP 402 to a second question within 45 seconds). A profile whose model
+cannot take the amount of text sent answers with an error, not a cut text:
+lower *Most text to send*.
+
 ### Manual setup
 
 **Docker:**
@@ -622,9 +699,13 @@ flask --app plaguardsv2.PlagWeb run --debug
 
 - Submitted scripts are **never executed or evaluated**. The engine only
   rewrites literal text.
-- **Script content never leaves your machine.** Only indicator values are
-  sent, only to providers you configured, and only those the lookup policy
-  allows (see *What providers are told*). Files are looked up by hash.
+- **Script content never leaves your machine unless you ask the AI assistant.**
+  Threat-intel providers get indicator values only, only providers you
+  configured, and only what the lookup policy allows (see *What providers are
+  told*). Files are looked up by hash. The AI assistant is off until you add a
+  profile, sends nothing until you press a button on a result page, and shows
+  what would go to a model on the internet, and where, before you confirm
+  (see *AI assistant*).
 - With lookups skipped, an analysis makes no DNS query, socket connection or
   HTTP request, and neither does building its page, report, CSV or
   spreadsheet. Reverse DNS stays off unless you turn it on.

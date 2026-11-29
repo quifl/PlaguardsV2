@@ -1,0 +1,38 @@
+{# The AI assistant on a result page: ask a model about this analysis. What it says is kept as a note, labelled as not verified. #}
+<details class="conclusion ai-panel" id="aiPanel" data-analysis-id="{{ analysis.id }}"{% if ai_panel.notes %} open{% endif %}>
+  <summary>AI assistant <span class="muted">(not verified)</span></summary>
+  {% if not ai_panel.profiles %}
+  <p class="muted">No AI profile is set up. A model can explain this analysis in words once you add one: a model on this
+    computer, one on the internet with your key, or your own account through a bridge.
+    <a href="{{ url_for('ai_settings') }}" data-no-busy>Set up the AI assistant</a></p>
+  {% else %}
+  <p class="muted">What the model says is not checked, and it is not part of the findings, the score or the exports. A model on
+    the internet is asked only after you confirm what would be sent, and where.
+    <a href="{{ url_for('ai_settings') }}" data-no-busy>Profiles</a></p>
+  <div class="ai-controls">
+    <label for="aiProfile">Model</label>
+    <select id="aiProfile">
+      {% for p in ai_panel.profiles %}
+      <option value="{{ p.id }}" {{ "selected" if p.id == ai_panel.default }}>{{ p.label }}: {{ p.destination }}{{ " (this computer or network)" if p.local else "" }}</option>
+      {% endfor %}
+    </select>
+    <button type="button" class="tbtn" data-ai-mode="explain">Explain this script</button>
+    <button type="button" class="tbtn" data-ai-mode="review">Review the findings</button>
+  </div>
+  <div class="ai-controls">
+    <textarea id="aiQuestion" class="conclusion-note" rows="2" maxlength="2000" placeholder="Ask a question about this analysis" aria-label="Question"></textarea>
+    <button type="button" class="tbtn" data-ai-mode="ask">Ask</button>
+  </div>
+  <div id="aiPreview" class="ai-preview" hidden>
+    <p><strong>This would be sent:</strong> <span id="aiPreviewWhere"></span></p>
+    <p class="muted fine-print">What it holds: <span id="aiPreviewParts"></span></p>
+    <details><summary>Show exactly what is sent</summary><pre class="code-block" id="aiPreviewText"></pre></details>
+    <div class="ai-controls">
+      <button type="button" class="btn btn-custom" id="aiSend">Send it</button>
+      <button type="button" class="tbtn" id="aiCancel">Cancel</button>
+    </div>
+  </div>
+  <p class="muted" id="aiStatus" role="status"></p>
+  {% endif %}
+  <div id="aiNotes" data-notes="{{ ai_panel.notes|tojson|forceescape }}"></div>
+</details>

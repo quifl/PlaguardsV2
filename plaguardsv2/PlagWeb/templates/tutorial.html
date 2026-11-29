@@ -245,6 +245,10 @@
     <li><strong>Analyst conclusion</strong> is yours to write about the whole analysis. The
       <strong>Assessment</strong> panel adds up what was seen: the stages, a score out of 100 with
       every factor in it, what could not be read and what to do next. It is an aid, not a verdict.</li>
+    <li><strong>AI assistant</strong> asks a model to explain the script, review the findings or answer a question.
+      What it says is kept as a note, labelled as not verified, and is not part of the findings, the score or the
+      exports. A model on the internet is asked only after the page shows what would be sent, and where, and you
+      confirm. It stays off until a profile is added under Settings.</li>
     <li><strong>More exports</strong> holds the HTML report, Excel, CSV, the canonical JSON, the
       indicator lists, a STIX 2.1 bundle, a MISP event, the layers as text and the redaction key.
       <strong>Redact IOC values</strong> replaces every value in the report with a token;
@@ -417,6 +421,10 @@
     <li><strong>Lookups</strong>. What a URL is sent as (without its query string and
       credentials, whole, or only its host), name endings that must never be sent, and whether
       to ask for the host name of each address.</li>
+    <li><strong>AI assistant</strong>. A profile names a model: where it runs (a provider's address, a server on
+      this computer such as Ollama or llama.cpp, or your own account through the bridge script), which one, how the
+      key is sent, and how much of an analysis it may see. Test asks it one fixed question; nothing about any analysis
+      is sent.</li>
     <li><strong>CyberChef (offline)</strong>. Whether the local CyberChef is installed,
       with a link to open it, or the one command that installs it. It opens on its own
       address, <span class="mono">127.0.0.1</span>, which is why the dashboard itself
@@ -428,8 +436,8 @@
       triage decision. API keys and general settings survive it.</li>
   </ol>
   <p class="why">Keys live in the local SQLite database on this machine. Only the extracted
-  indicator value is ever sent to a provider, never your script, and never the
-  surrounding context. The dashboard listens on this computer only. If whoever runs it set an
+  indicator value is ever sent to a threat-intel provider, never your script, and never the
+  surrounding context. The one exception is the AI assistant, and only when you ask it and confirm. The dashboard listens on this computer only. If whoever runs it set an
   access token, a sign-in page comes first and the sidebar has a <strong>Sign out</strong> button.</p>
   <div class="pocolo-actions">
     <a class="link-chip" href="#" data-start-tour="settings"><i class="bi bi-play-circle"></i> Show me this</a>

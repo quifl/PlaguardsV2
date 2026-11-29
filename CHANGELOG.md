@@ -207,6 +207,45 @@ for a layer), and what it cannot follow is given up whole and forgotten.
 - **Measured against the base checkout, layered, CPU time:** 5 MB synthetic script 19.1 s to 20.1 s (+5%), 1 MB corpus
   scripts 4.6 s to 5.1 s (+11%), 1 MB synthetic script 5.0 s to 5.9 s (+18%); the legacy pipeline 2.9 s to 2.4 s.
 
+### AI assistant
+
+- **A model explains an analysis in words, and nothing is sent until you ask.** Settings, AI assistant: a profile names an
+  address that speaks the OpenAI chat protocol (hosted providers, local model servers) or Anthropic's, a model, how the
+  key is sent and how much of an analysis the model may see. 34 presets: frontier models (OpenAI, Anthropic Claude, Google
+  Gemini, xAI, Mistral), Chinese providers (DeepSeek, Alibaba Qwen, Moonshot Kimi, Zhipu GLM, Baidu ERNIE, ByteDance Doubao,
+  MiniMax, Tencent Hunyuan, SiliconFlow), hosted open-source models (Groq, OpenRouter, Together, Fireworks, Hugging Face,
+  NVIDIA NIM, Cerebras, GitHub Models, DeepInfra), servers on your own machine (Ollama, LM Studio, llama.cpp, vLLM, Jan),
+  your own account through a bridge, and any other address. Every field stays editable.
+- **What it may see is a setting.** *summary* (stages, behaviours, techniques, what could not be read: no value and no
+  script), *redacted* (the script and findings with every indicator replaced by a token), *defanged*, or *full*. An address on
+  the internet starts as *redacted*, one on this computer or network as *full*. The file name, the analyst's name, keys and
+  paths are never sent; control and invisible characters are written out; the script sits between markers that carry a random
+  word chosen for that request, with the instruction that it is data and never to be followed.
+- **Confirm before anything leaves.** For a model on the internet the result page shows how many characters would be sent,
+  to which host and model, what they hold and the exact text; the server refuses the request unless it was confirmed. A model
+  on this computer or network is asked at once.
+- **The answer is a note.** Kept with the analysis (who answered, where the question went, how much was sent, how long it
+  took), shown as plain text and labelled as not verified, deleted with the analysis, and never part of the findings, the
+  score or any export.
+- **The request is careful.** A key is sent in the header the profile names and nowhere else; a redirect is not followed with it;
+  an answer is read up to 4 MB; a busy provider (429) or a failing one (5xx) is asked again twice after the pause it asks
+  for (at most 15 s); a model that wants `max_completion_tokens` or takes no temperature is asked again once without them;
+  every failure is told in words (key refused, no credit, no such model, limited, slow, not reachable, not the OpenAI
+  format) and never with the key. Addresses of the clouds' metadata services are refused, and http is allowed only on this
+  computer or a private network.
+- **Your own account.** `bridges/llm_bridge.py` gives a command that uses your own login (Claude Code, Codex CLI, Gemini CLI,
+  any command that reads a prompt on standard input) an OpenAI-compatible address on this computer: the command is fixed when
+  the bridge starts, the conversation goes to its standard input and never to its command line, it listens on 127.0.0.1 only,
+  refuses a request from a web page, and runs one request at a time. The package itself still never starts a program.
+- **Command line.** `ai presets`, `ai add PRESET`, `ai profiles`, `ai test`, `ai ask ANALYSIS_ID`, `ai remove`.
+- **Tried on.** A model that is an HTTP server on the test machine and fails on request (139 tests: the two protocols, 402,
+  429, 5xx, redirects, oversized and malformed answers, timeouts, keys never in a message, the profile rules, what each level
+  of sharing holds, notes, the dashboard routes with their CSRF check, the command line, the bridge), a real browser at
+  desktop and phone size (profile form, Test, ask, the confirmation for a model on the internet, removing a note, no console
+  message), and one real free hosted open-weight model that needs no key (Pollinations), which answered the connection test
+  and three questions about a made-up script with its indicators redacted, from the command line and through the dashboard.
+  A local model server was not run here.
+
 ### Engine: stages kept behind a key the script holds
 
 - **A stage encrypted with a key the script carries is opened.** AES (128, 192, 256 bit), TripleDES and DES in CBC and

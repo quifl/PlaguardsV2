@@ -9,6 +9,9 @@ import sys
 import click
 
 from .GuardModules import (
+    PlagAi,
+    PlagAiClient,
+    PlagAiProfiles,
     PlagAssessment,
     PlagConfig,
     PlagEngine,
@@ -303,6 +306,135 @@ def _json_safe(result: dict) -> dict:
         # The headline the dashboard and the report print for the same answers.
         finding["intel_headline"] = PlagVerdict.summarise(finding.get("intel"))["verdict"]
     return out
+
+
+# ---- the AI assistant ---------------------------------------------------------------------------------------
+
+_DB_OPTION = click.option("--db-path", type=click.Path(dir_okay=False), default=None,
+                          help="SQLite DB path (default: data/plaguardsv2.db).")
+AI_LABEL = "AI answer (not verified: it is not part of the findings, the score or the exports)"
+
+
+@cli.group()
+def ai():
+    """The optional AI assistant: a model that explains an analysis in words. Off until a profile is added."""
+
+
+@ai.command(name="presets")
+def ai_presets():
+    """The providers and local servers a profile can start from."""
+    for key, label in PlagAiProfiles.CATEGORIES:
+        click.echo(click.style(label, bold=True))
+        for preset in (p for p in PlagAiProfiles.PRESETS if p.category == key):
+            click.echo(f"  {preset.id:<18} {preset.label}" + (f"  [{preset.base_url}]" if preset.base_url else ""))
+
+
+@ai.command(name="profiles")
+@_DB_OPTION
+def ai_profiles(db_path):
+    """The profiles set up here (their keys are never shown)."""
+    conn = PlagStore.get_conn(db_path)
+    try:
+        profiles, default = PlagAiProfiles.load(conn), PlagAiProfiles.default_id(conn)
+        if not profiles:
+            click.echo("No profile yet. Start one with: ai add PRESET (see: ai presets).")
+        for profile in profiles:
+            where = "this computer or network" if PlagAiProfiles.is_local(profile.base_url) else "the internet"
+            key = PlagAiProfiles.key_source(conn, profile)
+            click.echo(f"{profile.id:<18} {profile.label}  model={profile.model or '-'}  {PlagAiProfiles.destination(profile)} ({where})  "
+                       f"sees={profile.share}  key={key or 'none'}" + ("  [used first]" if profile.id == default else ""))
+    finally:
+        conn.close()
+
+
+@ai.command(name="add")
+@click.argument("preset")
+@click.option("--id", "profile_id", default=None, help="The profile's id (default: the preset's).")
+@click.option("--label", default=None)
+@click.option("--url", "base_url", default=None, help="Replace the preset's address.")
+@click.option("--model", default=None)
+@click.option("--share", type=click.Choice(list(PlagAiProfiles.SHARES)), default=None, help="How much of an analysis the model may see.")
+@click.option("--key-env", default=None, help="Read the key from this environment variable.")
+@click.option("--key-stdin", is_flag=True, help="Read the key from the first line of standard input and save it.")
+@_DB_OPTION
+def ai_add(preset, profile_id, label, base_url, model, share, key_env, key_stdin, db_path):
+    """Add a profile from a preset (see: ai presets)."""
+    if preset not in PlagAiProfiles.PRESET_BY_ID:
+        raise click.ClickException(f"No such preset: {preset}. See: ai presets")
+    conn = PlagStore.get_conn(db_path)
+    try:
+        profile = PlagAiProfiles.from_preset(preset, {p.id for p in PlagAiProfiles.load(conn)})
+        changes = {"id": profile_id, "label": label, "base_url": base_url, "model": model, "share": share, "key_env": key_env}
+        profile = PlagAiProfiles.from_dict({**profile.public(), **{k: v for k, v in changes.items() if v}})
+        if share is None and base_url:
+            profile.share = PlagAiProfiles.default_share(profile.base_url)
+        found = PlagAiProfiles.upsert(conn, profile)
+        if found:
+            raise click.ClickException(" ".join(found))
+        if key_stdin:
+            PlagAiProfiles.set_api_key(conn, profile.id, click.get_text_stream("stdin").readline().strip())
+        click.echo(f"Added {profile.id}: {PlagAiProfiles.destination(profile)}, model {profile.model or '(none yet)'}.")
+    finally:
+        conn.close()
+
+
+@ai.command(name="remove")
+@click.argument("profile_id")
+@_DB_OPTION
+def ai_remove(profile_id, db_path):
+    """Remove a profile and its saved key."""
+    conn = PlagStore.get_conn(db_path)
+    try:
+        click.echo("Removed." if PlagAiProfiles.remove(conn, profile_id) else "No such profile.")
+    finally:
+        conn.close()
+
+
+@ai.command(name="test")
+@click.argument("profile_id", required=False)
+@_DB_OPTION
+def ai_test(profile_id, db_path):
+    """Ask a profile's model one fixed question, to see that the address, the key and the model work. No analysis is sent."""
+    conn = PlagStore.get_conn(db_path)
+    try:
+        profile = PlagAiProfiles.get(conn, profile_id or PlagAiProfiles.default_id(conn) or "")
+        if profile is None:
+            raise click.ClickException("No such profile.")
+        try:
+            reply = PlagAiClient.ping(profile, PlagAiProfiles.api_key(conn, profile))
+        except PlagAiClient.AiError as exc:
+            raise click.ClickException(exc.message) from None
+        click.echo(f"{reply.model or profile.model} answered in {reply.seconds:g} s: {PlagSanitize.visible(' '.join(reply.text.split()))[:120]}")
+    finally:
+        conn.close()
+
+
+@ai.command(name="ask")
+@click.argument("analysis_id", type=int)
+@click.option("--profile", "profile_id", default=None, help="The profile to ask (default: the one used first).")
+@click.option("--mode", type=click.Choice(["explain", "review", "ask"]), default="explain", show_default=True)
+@click.option("--question", default="", help="With --mode ask: the question.")
+@click.option("--yes", is_flag=True, help="Confirm sending to a model on the internet without asking.")
+@_DB_OPTION
+def ai_ask(analysis_id, profile_id, mode, question, yes, db_path):
+    """Ask a model about a stored analysis. The answer is kept with it as a note."""
+    conn = PlagStore.get_conn(db_path)
+    try:
+        mode = "ask" if question and mode == "explain" else mode
+        try:
+            _profile, _key, prompt = PlagAi.prepare(conn, analysis_id, profile_id, mode, question, confirmed=True)
+            if not prompt.local and not yes and not click.confirm(
+                    f"Send {prompt.sent_chars:,} characters of analysis #{analysis_id} to {prompt.destination}? ({PlagAiProfiles.SHARES[prompt.share]})"):
+                raise click.Abort()
+            reply = PlagAi.ask(conn, analysis_id, profile_id, mode, question, confirmed=True)
+        except PlagAi.RequestError as exc:
+            raise click.ClickException(exc.message) from None
+        except PlagAiClient.AiError as exc:
+            raise click.ClickException(exc.message) from None
+        click.echo(click.style(AI_LABEL, fg="yellow"))
+        click.echo(PlagSanitize.visible(reply.text))
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

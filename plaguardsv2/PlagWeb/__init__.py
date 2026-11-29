@@ -42,7 +42,7 @@ from ..GuardModules import (
     PlagTable,
     PlagTriage,
 )
-from . import cyberchef, security
+from . import ai, cyberchef, security
 
 VALID_STATUSES = PlagTriage.VALID
 # What the dashboard says when the engine raised on a paste or an upload: the failed analysis is kept.
@@ -205,6 +205,8 @@ def create_app(db_path: str | None = None) -> Flask:
         conn = g.pop("db", None)
         if conn is not None:
             conn.close()
+
+    ai.register(app, get_db)
 
     @app.context_processor
     def inject_latest_analysis():
@@ -438,6 +440,7 @@ def create_app(db_path: str | None = None) -> Flask:
             evidence_label=PlagEvidence.label(data.get("evidence")),
             failure_reason=_failure_of(data),
             assessment=PlagAssessment.assess(data),
+            ai_panel=ai.panel(conn, analysis_id),
             triage_choices=PlagTriage.CHOICES,
             type_options=_type_options(data["findings"], type_label),
             analyst_name=PlagConfig.get_analyst_name(conn),

@@ -1246,3 +1246,20 @@ button.link-chip { font: inherit; font-size: 12.5px; cursor: pointer; }
 .gate .flash { margin: 0 0 12px; }
 .sidebar-signout { margin: 0 0 10px; }
 .sidebar-signout .btn { width: 100%; padding: 6px 12px; font-size: 13px; }
+
+/* The AI assistant: a note is a question and the answer to it, kept with the analysis. */
+.ai-panel .ai-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.ai-panel .ai-controls textarea { flex: 1 1 320px; }
+.ai-preview { border: 1px dashed var(--border); border-radius: 6px; padding: 10px 12px; margin: 10px 0; }
+.ai-note { border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin: 10px 0; }
+.ai-note .ai-meta { font-size: 12px; margin-bottom: 6px; }
+.ai-note .ai-question { margin: 4px 0; font-weight: 600; }
+.ai-answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font-family: inherit; font-size: 13.5px; background: transparent; border: 0; padding: 0; color: var(--text); }
+.ai-bad { color: var(--high); }
+.ai-profiles td { vertical-align: top; }
+.ai-profiles .inline-form { display: inline; }
+.ai-result { margin-top: 6px; font-size: 12px; max-width: 360px; overflow-wrap: anywhere; }
+.ai-share { border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px; margin: 14px 0; }
+.ai-share legend { font-size: 13px; padding: 0 6px; width: auto; }
+.ai-share-option { display: block; margin: 6px 0; font-size: 13px; }
+.ai-share-option input { width: auto; margin-right: 6px; }

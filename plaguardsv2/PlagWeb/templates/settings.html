@@ -131,6 +131,14 @@
   {% endif %}
 </div>
 
+<div class="settings-section" id="aiSection">
+  <h3>AI assistant</h3>
+  <p class="lede">Off until you add a profile. A model can explain an analysis in words and help review its findings; what it
+    says is kept as a note, labelled as not verified, and never changes the findings, the score or the exports. A model on the
+    internet is asked only after you confirm what would be sent, and where.
+    <a href="{{ url_for('ai_settings') }}" data-no-busy>Set up the AI assistant</a></p>
+</div>
+
 <div class="settings-section" id="generalSection">
   <h3>General</h3>
   <p class="lede">How much history to keep, and how reports are attributed and timestamped.</p>

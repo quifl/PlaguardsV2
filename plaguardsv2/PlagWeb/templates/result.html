@@ -85,6 +85,9 @@
   </div>
 </details>
 
+{# What a model says about this analysis: kept as notes, labelled as not verified, never part of the score or the exports. #}
+{% include "_ai_panel.html" %}
+
 {# What the analysis adds up to, in the open about being an aid: the summary line says so before anything else. #}
 <details class="conclusion assessment">
   <summary>Assessment: {{ assessment.score.value }} of {{ assessment.score.scale }}, {{ assessment.score.band }}
@@ -399,4 +402,7 @@
 </div>
 
 <div id="analysisMeta" data-analysis-id="{{ analysis.id }}" data-analyst="{{ analyst_name }}" hidden></div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='ai.js') }}"></script>
 {% endblock %}

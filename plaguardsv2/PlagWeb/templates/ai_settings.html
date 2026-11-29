@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}AI assistant - PlaguardsV2{% endblock %}
+{% block content %}
+<div class="section-title"><h2>AI assistant</h2></div>
+
+<div class="settings-section">
+  <h3>What it does</h3>
+  <p class="lede">A model can explain an analysis in plain words and help you review its findings. It stays off until you add a
+  profile. Nothing is sent until you press a button on a result page, and a model on the internet asks you to confirm what
+  would be sent, and where, each time. The answer is kept with the analysis and labelled as not verified. It never changes the
+  findings, the score or the exports.</p>
+  <p class="lede">A profile names a model: where it runs, which one, how the key is sent and how much of an analysis it may see.
+  Any model that speaks the OpenAI chat protocol works, which covers most hosted providers and every local model server;
+  Anthropic's own protocol is supported too. <a href="{{ url_for('settings') }}">Back to Settings</a></p>
+</div>
+
+<div class="settings-section">
+  <h3>Profiles</h3>
+  {% if profiles %}
+  <table class="resolved-table ai-profiles">
+    <tr><th>Name</th><th>Model</th><th>Runs on</th><th>May see</th><th>Key</th><th></th></tr>
+    {% for p in profiles %}
+    <tr>
+      <td>{{ p.label }}{% if p.id == default %} <span class="muted">(used first)</span>{% endif %}</td>
+      <td class="mono">{{ p.model or "-" }}</td>
+      <td>{{ p.destination }} <span class="muted">{{ "this computer or network" if p.local else "the internet" }}</span></td>
+      <td>{{ p.share }}</td>
+      <td>{% if p.key_source == "settings" %}saved {{ p.key_hint }}{% elif p.key_source == "env" %}from the environment{% else %}none{% endif %}</td>
+      <td class="ai-actions">
+        <a class="tbtn" href="{{ url_for('ai_settings', edit=p.id) }}" data-no-busy>Edit</a>
+        <button type="button" class="tbtn" data-ai-test="{{ p.id }}" data-url="{{ url_for('ai_test_profile', profile_id=p.id) }}">Test</button>
+        <button type="button" class="tbtn" data-ai-models="{{ p.id }}" data-url="{{ url_for('ai_list_models', profile_id=p.id) }}">Models</button>
+        {% if p.id != default %}
+        <form method="post" action="{{ url_for('ai_default_profile') }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" /><input type="hidden" name="id" value="{{ p.id }}" />
+          <button type="submit" class="tbtn" data-busy="Saving…">Use first</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('ai_delete_profile', profile_id=p.id) }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+          <button type="submit" class="tbtn tbtn-threat" data-confirm="Delete the profile {{ p.label }} and its saved key?" data-busy="Deleting…">Delete</button>
+        </form>
+        <div class="muted ai-result" data-ai-result="{{ p.id }}" role="status"></div>
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="muted fine-print">Test asks the model one fixed question ("Reply with the single word: pong"). No analysis is sent.</p>
+  {% else %}
+  <p class="muted">No profile yet. Pick a provider below to start one.</p>
+  {% endif %}
+</div>
+
+<div class="settings-section">
+  <h3>{% if form and not creating %}Edit {{ form.label }}{% else %}Add a profile{% endif %}</h3>
+  {% if not form or creating %}
+  <form method="get" action="{{ url_for('ai_settings') }}" class="settings-form">
+    <div class="settings-row">
+      <label for="preset">Start from</label>
+      <select id="preset" name="preset">
+        {% for key, label in categories %}
+        <optgroup label="{{ label }}">
+          {% for p in presets if p.category == key %}
+          <option value="{{ p.id }}" {{ "selected" if form and form.preset == p.id }}>{{ p.label }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-custom" data-busy="Loading…">Use this</button>
+    </div>
+  </form>
+  {% endif %}
+
+  {% if form %}
+  <form method="post" action="{{ url_for('ai_save_profile') }}" class="settings-form" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+    {% if not creating %}<input type="hidden" name="id" value="{{ form.id }}" />{% endif %}
+    <input type="hidden" name="preset" value="{{ form.preset }}" />
+    {% if preset and preset.note %}<p class="muted">{{ preset.note }}</p>{% endif %}
+    <div class="settings-row"><label for="label">Name</label>
+      <input type="text" id="label" name="label" value="{{ form.label }}" maxlength="80" required /></div>
+    <div class="settings-row"><label for="kind">Protocol</label>
+      <select id="kind" name="kind">{% for key, text in kinds.items() %}<option value="{{ key }}" {{ "selected" if form.kind == key }}>{{ text }}</option>{% endfor %}</select></div>
+    <div class="settings-row"><label for="base_url">Address</label>
+      <input type="text" id="base_url" name="base_url" value="{{ form.base_url }}" placeholder="https://api.example.com/v1" required /></div>
+    <div class="settings-row"><label for="model">Model</label>
+      <input type="text" id="model" name="model" value="{{ form.model }}" placeholder="the model's name" /></div>
+    <div class="settings-row"><label for="api_key">Key</label>
+      <input type="password" id="api_key" name="api_key" class="key-input {{ 'is-set' if key_source else '' }}"
+             placeholder="{{ 'saved, type to replace' if key_source == 'settings' else ('from the environment' if key_source == 'env' else 'none') }}" />
+      {% if preset and preset.docs_url %}<a class="docs-link" href="{{ preset.docs_url }}" target="_blank" rel="noopener" data-no-busy>Get a key <i class="bi bi-box-arrow-up-right"></i></a>{% endif %}</div>
+    {% if key_source == "settings" %}
+    <div class="settings-row"><label for="clear_key">Remove the saved key</label><input type="checkbox" id="clear_key" name="clear_key" value="1" /></div>
+    {% endif %}
+    <div class="settings-row"><label for="key_env">Key in the environment</label>
+      <input type="text" id="key_env" name="key_env" value="{{ form.key_env }}" placeholder="a variable name such as OPENAI_API_KEY" /></div>
+
+    <fieldset class="ai-share">
+      <legend>How much of an analysis it may see</legend>
+      {% for key, text in shares.items() %}
+      <label class="ai-share-option"><input type="radio" name="share" value="{{ key }}" {{ "checked" if form.share == key }} />
+        <strong>{{ key }}</strong> <span class="muted">{{ text }}</span></label>
+      {% endfor %}
+      <p class="muted fine-print">The file name, your name and every key are never sent. A model on this computer or network is shown
+      everything by default; a model on the internet is shown the script with its indicators replaced by tokens.</p>
+    </fieldset>
+
+    <details class="conclusion">
+      <summary>More options</summary>
+      <div class="settings-row"><label for="context_chars">Most text to send (characters)</label>
+        <input type="number" id="context_chars" name="context_chars" value="{{ form.context_chars }}" min="2000" max="400000" /></div>
+      <div class="settings-row"><label for="max_tokens">Most reply length (tokens)</label>
+        <input type="number" id="max_tokens" name="max_tokens" value="{{ form.max_tokens }}" min="16" max="32000" /></div>
+      <div class="settings-row"><label for="temperature">Temperature</label>
+        <input type="number" id="temperature" name="temperature" value="{{ form.temperature }}" min="0" max="2" step="0.1" /></div>
+      <div class="settings-row"><label for="timeout">Time limit (seconds)</label>
+        <input type="number" id="timeout" name="timeout" value="{{ form.timeout }}" min="5" max="900" /></div>
+      <div class="settings-row"><label for="auth_header">Send the key in this header</label>
+        <input type="text" id="auth_header" name="auth_header" value="{{ form.auth_header }}" placeholder="empty: Authorization: Bearer (api-key for Azure)" /></div>
+      <div class="settings-row"><label for="headers">Other headers</label>
+        <textarea id="headers" name="headers" rows="2" placeholder="Name: value, one per line">{{ headers_text }}</textarea></div>
+      <div class="settings-row"><label for="instruction">Your own instruction</label>
+        <textarea id="instruction" name="instruction" rows="3" maxlength="2000" placeholder="Added to what the model is told, for example: answer in Indonesian.">{{ form.instruction }}</textarea></div>
+    </details>
+
+    <div class="settings-actions">
+      <button type="submit" class="btn btn-custom" data-busy="Saving the profile…">Save the profile</button>
+      <a class="tbtn" href="{{ url_for('ai_settings') }}" data-no-busy>Cancel</a>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
+<div class="settings-section">
+  <h3>Your own account, through a bridge</h3>
+  <p class="lede">PlaguardsV2 talks to models over HTTP and never starts a program. A model you reach through your own login
+  (Claude Code, Codex CLI, Gemini CLI, any command that reads a prompt and prints an answer) is given an address on this
+  computer by <span class="mono">bridges/llm_bridge.py</span>. Start it, then add a bridge profile with the same port.</p>
+  <pre class="code-block">python bridges/llm_bridge.py --port 8765 -- claude -p --tools ""
+python bridges/llm_bridge.py --port 8766 -- codex exec -
+python bridges/llm_bridge.py --port 8767 -- gemini -p</pre>
+  <p class="muted fine-print">What is sent to the command is the findings and the deobfuscated script of an analysis, which is the
+  content of a file you are investigating. A command that is an agent can act on what it reads, so start it with its tools
+  turned off. The bridge listens on this computer only.</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='ai.js') }}"></script>
+{% endblock %}
