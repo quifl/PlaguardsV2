@@ -235,6 +235,33 @@ def _runs(text: str):
             yield m.group(0), m.start(), m.end(), decode, how, ratio
 
 
+def files_in(text: str, budget: int = MAX_DECODED_BYTES, limit: int = MAX_PAYLOADS) -> list[tuple]:
+    """(start, end, raw, kind, how, run) for every whole file a text carries: decoded from a run of Base64, hex or
+    byte values, and, when that is not a file as it stands, inflated once. Reads at most `budget` characters of runs."""
+    found: list[tuple] = []
+    for run, start, end, decode, how, ratio in _runs(text):
+        # A list has one byte per comma-separated item; an encoded run, a fixed number per byte.
+        short = run.count(",") + 1 < MIN_BYTES if ratio is None else len(run) / ratio < MIN_BYTES
+        if short:
+            continue
+        budget -= len(run)
+        if budget <= 0 or len(found) >= limit:
+            break
+        raw = decode(run)
+        if not raw:
+            continue
+        kind, described = identify(raw), how
+        if kind is None or not whole(raw, kind):
+            inflated, _why = PlagEncode.bounded_decompress(raw, MAX_INFLATED, MAX_INFLATE_RATIO)
+            if inflated is None:
+                continue
+            raw, kind, described = inflated, identify(inflated), f"{how}, then decompressed"
+            if kind is None or not whole(raw, kind):
+                continue
+        found.append((start, end, raw, kind, described, run))
+    return found
+
+
 def scan(texts: list[tuple[str, str]]) -> list[Payload]:
     """Every whole file a text carries, as (layer path, text) pairs are read in order; each file once."""
     found: dict[str, Payload] = {}
@@ -242,25 +269,8 @@ def scan(texts: list[tuple[str, str]]) -> list[Payload]:
     for layer, text in texts:
         if not text or budget <= 0:
             continue
-        for run, start, end, decode, how, ratio in _runs(text):
-            # A list has one byte per comma-separated item; an encoded run, a fixed number per byte.
-            short = run.count(",") + 1 < MIN_BYTES if ratio is None else len(run) / ratio < MIN_BYTES
-            if short:
-                continue
+        for start, end, raw, kind, described, run in files_in(text, budget, MAX_PAYLOADS - len(found)):
             budget -= len(run)
-            if budget <= 0 or len(found) >= MAX_PAYLOADS:
-                break
-            raw = decode(run)
-            if not raw:
-                continue
-            kind, described = identify(raw), how
-            if kind is None or not whole(raw, kind):
-                inflated, _why = PlagEncode.bounded_decompress(raw, MAX_INFLATED, MAX_INFLATE_RATIO)
-                if inflated is None:
-                    continue
-                raw, kind, described = inflated, identify(inflated), f"{how}, then decompressed"
-                if kind is None or not whole(raw, kind):
-                    continue
             digest = hashlib.sha256(raw).hexdigest()
             if digest not in found:
                 found[digest] = Payload(digest, len(raw), kind, described, layer,
@@ -309,7 +319,7 @@ def binary_stages(layered) -> list[Payload]:
         if isinstance(art.content, bytes):
             kind = identify(art.content)
             if kind:
-                out.append(Payload(art.sha256, len(art.content), kind, "a decoded stage",
+                out.append(Payload(art.sha256, len(art.content), kind, art.edge_detail or "a decoded stage",
                                    layered.layer_path(art.id), f"layer {layered.layer_path(art.id)}", ""))
     return out
 

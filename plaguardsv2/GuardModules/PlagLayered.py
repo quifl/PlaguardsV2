@@ -23,6 +23,7 @@ from functools import lru_cache
 
 from . import (
     PlagAdapters,
+    PlagBinary,
     PlagBinding,
     PlagDeobfus,
     PlagEval,
@@ -784,6 +785,7 @@ def canonical(result: LayeredResult, findings=(), suppressed=()) -> dict:
             "sha256": art.sha256, "size": art.size, "preview": art.preview(),
             "flags": sorted(art.flags), "rounds": art.rounds, "converged": art.converged,
             "layer_path": result.layer_path(art.id),
+            **({"binary": PlagBinary.facts(art.content)} if isinstance(art.content, bytes) else {}),
         } for art in result.artifacts],
         "transforms": [{
             "artifact_id": t.artifact_id, "pass_id": t.pass_id, "kind": t.kind, "name": t.name,

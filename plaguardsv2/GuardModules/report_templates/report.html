@@ -571,7 +571,7 @@ is the submitted input; Appendix A shows every layer under its own header.</div>
     <td>{{ row.id }}</td>
     <td>{{ row.parent if row.parent else "-" }}</td>
     <td>{{ row.language }}</td>
-    <td>{{ row.how }}{% if row.flags %}<span class="sub">{{ row.flags }}</span>{% endif %}</td>
+    <td>{{ row.how }}{% if row.flags %}<span class="sub">{{ row.flags }}</span>{% endif %}{% if row.file %}<span class="sub">{{ row.file }}</span>{% endif %}</td>
     <td>{{ row.size }} bytes</td>
     <td>{{ row.indicators }}</td>
   </tr>

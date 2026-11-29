@@ -165,6 +165,35 @@ for a layer), and what it cannot follow is given up whole and forgotten.
   script, not inside a function, and kept the value from before it; an array method it does not model (`sort`,
   `splice`), `delete` and a computed method name (`a['push'](x)`) left the old array standing.
 
+### Detection: more rules, behaviours that follow the data, files a script carries
+
+- **42 rules, each with an id, a confidence and the languages it applies to.** The 23 rules that were there keep their
+  patterns and gained an id (`PG-T1059-001`) and a confidence. Nineteen are new: process injection, credential dumping
+  (the known tools, and a copy of the SAM, SYSTEM or NTDS hive), recovery inhibition (shadow copies, backup catalogs,
+  `bcdedit` recovery flags), event log clearing, firewall changes, local account creation, WMI event subscriptions and
+  process creation, UAC bypass, host, network and user discovery, virtual machine and debugger checks, keystroke and
+  screen capture, content fetched from and sent to public services, and remote commands over WinRM. A rule is not
+  applied to a layer written in a language it does not list (a layer read as plain text is read by every rule). Each
+  finding carries its rule's confidence, the ATT&CK table names every technique with its tactic, and the rule-pack
+  version in the Method box changes when a rule does.
+- **Behaviours follow the data.** The assessment said "downloads and runs" whenever a download rule and an execution
+  rule both matched somewhere in the script. It now needs a value that is fetched from the network and reaches code
+  that runs it: in the same statement (`iex (New-Object Net.WebClient).DownloadString(...)`), through a variable
+  (`$c = irm $u; iex $c`), or as a file that is downloaded and then started. A script that has both ends but no link
+  between them is listed as two things, a download and dynamic code. Each layer is read by its own text in
+  PowerShell, JScript, VBScript and batch, within fixed bounds, and the flows are stored with the analysis. The new
+  rules add behaviours of their own (process injection, credential access, recovery inhibition, log clearing,
+  account creation, privilege escalation, input and screen capture, remote execution, sandbox evasion, discovery).
+- **A file a script carries is a layer of bytes.** An executable, archive or document written as Base64, hex or a
+  list of byte values (also compressed first) is a layer of its own in place of the blob. The layer is described and
+  never run: its kind, size, SHA-256, SHA-1 and MD5; for a Windows executable the machine, compile time stamp,
+  subsystem, whether it is a .NET assembly, its sections and any bytes after them; for an archive its entries and how
+  many are encrypted; for a PDF, RTF or Office file the markers of active content. The ASCII and UTF-16 text it holds
+  is scanned for URLs, hosts and the other indicators, which belong to that layer; rule matches are not reported from
+  it, because a program's own strings name the very API calls the rules look for. The file is one *Embedded file*
+  finding beside its payload hash, the layers table says what the file is, and the assessment lists it as a carried
+  file. It does not say a carried file runs: that stays with the stages that are text.
+
 ### Indicators: a shape is not enough
 
 Measured on 50 scripts that ship with Windows: 65 "domains", 42 of them

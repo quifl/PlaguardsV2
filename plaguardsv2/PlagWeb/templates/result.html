@@ -187,7 +187,7 @@
           <td class="mono">{{ row.id }}</td>
           <td class="mono">{{ row.parent if row.parent else "-" }}</td>
           <td>{{ row.language }}</td>
-          <td>{{ row.how }}{% if row.flags %} <span class="muted">({{ row.flags }})</span>{% endif %}</td>
+          <td>{{ row.how }}{% if row.flags %} <span class="muted">({{ row.flags }})</span>{% endif %}{% if row.file %}<br><span class="muted">{{ row.file }}</span>{% endif %}</td>
           <td class="mono">{{ row.indicators }}</td>
         </tr>
         {% endfor %}

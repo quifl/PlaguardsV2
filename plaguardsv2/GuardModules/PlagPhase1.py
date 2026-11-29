@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from . import (
     PlagAdapters,
+    PlagBinaryStage,
     PlagCmdParse,
     PlagContainers,
     PlagDeobfus,
@@ -60,6 +61,9 @@ def build_registry() -> Registry:
         registry.register(p)
     # A packed JScript (`eval(function(p,a,c,k,e,d){...}(...))`) is unpacked, not run.
     for p in PlagJsPacker.passes():
+        registry.register(p)
+    # A file a script carries (an executable, an archive, a document) is a layer of bytes, described and never run.
+    for p in PlagBinaryStage.passes():
         registry.register(p)
 
     # The shell handoffs read PowerShell, and the command lines a JScript or

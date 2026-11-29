@@ -20,6 +20,7 @@ from xhtml2pdf import pisa
 from .. import __version__
 from . import (
     PlagAssessment,
+    PlagBinary,
     PlagCharts,
     PlagConfig,
     PlagEncode,
@@ -81,6 +82,7 @@ TYPE_LABEL = {
     "cve": "CVE",
     "sample_hash": "Sample SHA-256",
     "payload_hash": "Payload SHA-256",
+    "embedded_file": "Embedded file",
 }
 
 _env = Environment(
@@ -538,6 +540,7 @@ def layer_rows(layers: dict | None, findings: list, text: _Text = _PLAIN) -> lis
             "how": text.inline(how), "depth": art["depth"], "size": art["size"],
             "indicators": counts.get(art.get("layer_path", ""), 0),
             "flags": text.inline(", ".join(art.get("flags") or [])),
+            "file": text.inline(PlagBinary.describe(art["binary"])) if art.get("binary", {}).get("label") else "",
         })
     return rows
 

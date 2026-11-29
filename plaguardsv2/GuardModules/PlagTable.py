@@ -171,7 +171,7 @@ def xlsx_available() -> bool:
 LAYER_COLUMNS = [
     ("id", "Layer"), ("parent", "From layer"), ("language", "Language"),
     ("how", "How it was reached"), ("depth", "Depth"), ("size", "Size (bytes)"),
-    ("indicators", "Indicators"), ("flags", "Flags"),
+    ("indicators", "Indicators"), ("flags", "Flags"), ("file", "File"),
 ]
 
 
@@ -363,6 +363,7 @@ def to_xlsx(rows: list[dict], title: str = "Findings", layers: list[dict] | None
             for c, (key, _label) in enumerate(LAYER_COLUMNS, 1):
                 put(extra_sheet, r, c, layer.get(key, ""))
         extra_sheet.column_dimensions["D"].width = 48
+        extra_sheet.column_dimensions["I"].width = 70
         extra_sheet.freeze_panes = "A2"
 
     out = io.BytesIO()

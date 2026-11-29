@@ -8,7 +8,8 @@ positive counts for nothing; a finding marked as a threat adds a factor of its o
 """
 from __future__ import annotations
 
-from . import PlagTriage
+from . import PlagBehaviour, PlagBinary, PlagTriage
+from .PlagArtifact import Lang
 
 LABEL = ("An aid for the analyst, not a verdict. It adds up what static analysis saw; it cannot know what the script "
          "was meant to do, and the analyst's own triage changes it.")
@@ -28,22 +29,14 @@ _EDGE_WORDS = {"HANDOFF": "handed off", "DECODE": "decoded", "DECOMPRESS": "deco
 # A stage reached this way was carried inside the text of its parent rather than named in it.
 _HIDING_EDGES = frozenset({"DECODE", "DECOMPRESS", "DECRYPT"})
 
-# (id, statement, techniques that show it (prefixes), points). Order is the order the report lists them in.
-_BEHAVIOURS = (
-    ("persistence", "Sets itself up to run again: at logon, on a schedule or as a service.",
-     ("T1547", "T1053", "T1543", "T1546"), 20),
-    ("security-tampering", "Tries to weaken or switch off security tooling.", ("T1562",), 20),
-    ("memory-loading", "Loads code into memory without writing a file.", ("T1620",), 15),
-    ("signed-tool-proxy", "Uses a signed Windows tool to fetch or run content.", ("T1218", "T1197"), 10),
-    ("raw-network", "Opens a network connection of its own.", ("T1095", "T1071"), 10),
-    ("hidden-window", "Hides its window or skips the execution policy.", ("T1564",), 5),
-    ("hidden-characters", "Contains hidden or bidirectional control characters.", ("T1036",), 10),
-    ("obfuscation", "Obscures its content with encoding, compression or character slicing.", ("T1027", "T1140"), 5),
-)
-_DOWNLOAD_AND_RUN = ("download-and-run", "Downloads content from the network and runs it.", 35)
-_DOWNLOAD = ("download", "Downloads content from the network.", 25)
-_UPLOAD = ("upload", "Sends data to a remote address.", 15)
-_HIDDEN_STAGE = ("hidden-stage", "Carries a further stage inside encoded text and runs it.", 15)
+_BEHAVIOURS = PlagBehaviour.TABLE
+_DOWNLOAD_AND_RUN = PlagBehaviour.DOWNLOAD_AND_RUN
+_DOWNLOAD = PlagBehaviour.DOWNLOAD
+_DYNAMIC_CODE = PlagBehaviour.DYNAMIC_CODE
+_UPLOAD = PlagBehaviour.UPLOAD
+_HIDDEN_STAGE = PlagBehaviour.HIDDEN_STAGE
+_EMBEDDED_FILE = PlagBehaviour.EMBEDDED_FILE
+BINARY = Lang.BINARY
 
 # What to do next, by the kind of finding. Never a value: those belong to the evidence.
 NEXT_STEPS = {
@@ -57,6 +50,7 @@ NEXT_STEPS = {
     "hash_sha1": "Search endpoint and file-share records for files with these hashes.",
     "hash_sha256": "Search endpoint and file-share records for files with these hashes.",
     "payload_hash": "Search endpoint and file-share records for files with these hashes, and look them up with your own sources.",
+    "embedded_file": "Take the file out of a copy of the script and examine it in an isolated environment; its hash is listed with the payload hashes.",
     "registry_key": "Check whether the keys exist on the hosts that ran the script, and what each one holds.",
     "scheduled_task": "Look for these tasks on the hosts that ran the script, and review what they start.",
     "service_name": "Look for these services on the hosts that ran the script, and review what they start.",
@@ -106,6 +100,12 @@ def _stage_how(artifact: dict) -> str:
     return f"{how}: {artifact['edge_detail']}" if artifact.get("edge_detail") else how
 
 
+def _file_evidence(stage: dict, facts: dict | None) -> str:
+    """Which layer holds a carried file and what its own headers say it is."""
+    said = PlagBinary.describe(facts) if facts and facts.get("label") else ""
+    return f"layer {stage['id']}, {stage['how']}" + (f": {said}" if said else "")
+
+
 def chain(analysis: dict) -> list[dict]:
     """The stages the input went through, parent before child, as {id, parent, language, how, depth}."""
     artifacts = (analysis.get("layers") or {}).get("artifacts") or []
@@ -116,7 +116,9 @@ def chain(analysis: dict) -> list[dict]:
 
 
 def _behaviours(live: list, stages: list[dict], layers: dict) -> list[dict]:
-    """What the script was seen to do, each with the evidence for it."""
+    """What the script was seen to do, each with the evidence for it. The rules say which techniques are there; the
+    flows (PlagBehaviour) say whether what was fetched reaches code that runs it. An analysis made before flows were
+    recorded has none, and falls back on the rules and roles alone."""
     by_technique: dict[str, list] = {}
     for finding in live:
         for technique in _get(finding, "mitre") or ():
@@ -130,22 +132,45 @@ def _behaviours(live: list, stages: list[dict], layers: dict) -> list[dict]:
     downloads = [f for f in live if _get(f, "role") == "download source" and _get(f, "type") != "signature"]
     cradles, cradle_techniques = seen(("T1105",))
     runs = [f for f in live if _get(f, "type") == "signature" and _get(f, "value") in RUNS_CODE]
-    if downloads or cradles:
-        behaviour_id, statement, _points = _DOWNLOAD_AND_RUN if runs else _DOWNLOAD
-        evidence = _unique([_get(f, "value") for f in downloads] + [_get(f, "value") for f in cradles + runs])
-        found.append({"id": behaviour_id, "statement": statement, "evidence": evidence,
-                      "techniques": _unique(cradle_techniques + sorted(
-                          t for f in runs for t in _get(f, "mitre") or ()))})
+    run_techniques = sorted(t for f in runs for t in _get(f, "mitre") or ())
+    flows = layers.get("flows")
+    fetched = [_get(f, "value") for f in downloads] + [_get(f, "value") for f in cradles]
+    if flows:
+        behaviour_id, statement, _points = _DOWNLOAD_AND_RUN
+        found.append({"id": behaviour_id, "statement": statement,
+                      "evidence": _unique(fetched + PlagBehaviour.flow_evidence(flows)),
+                      "techniques": _unique(cradle_techniques + run_techniques)})
+    elif downloads or cradles:
+        if flows is None and runs:                       # no flows were recorded: the old reading, rules and roles
+            behaviour_id, statement, _points = _DOWNLOAD_AND_RUN
+            found.append({"id": behaviour_id, "statement": statement,
+                          "evidence": _unique(fetched + [_get(f, "value") for f in runs]),
+                          "techniques": _unique(cradle_techniques + run_techniques)})
+        else:
+            behaviour_id, statement, _points = _DOWNLOAD
+            found.append({"id": behaviour_id, "statement": statement, "evidence": _unique(fetched),
+                          "techniques": _unique(cradle_techniques)})
+            if runs:
+                found.append({"id": _DYNAMIC_CODE[0], "statement": _DYNAMIC_CODE[1],
+                              "evidence": _unique(_get(f, "value") for f in runs), "techniques": _unique(run_techniques)})
     uploads = [f for f in live if _get(f, "role") == "upload destination"]
-    if uploads:
-        found.append({"id": _UPLOAD[0], "statement": _UPLOAD[1], "evidence": _unique(_get(f, "value") for f in uploads),
-                      "techniques": ["T1567"]})
-    hiding = [stage for stage in stages if stage.get("edge") in _HIDING_EDGES
-              or (stage.get("edge") == "HANDOFF" and "ncoded" in stage["how"])]
+    exfil, exfil_techniques = seen(("T1567",))
+    if uploads or exfil:
+        found.append({"id": _UPLOAD[0], "statement": _UPLOAD[1],
+                      "evidence": _unique([_get(f, "value") for f in uploads] + [_get(f, "value") for f in exfil]),
+                      "techniques": _unique(["T1567"] + exfil_techniques)})
+    hiding = [stage for stage in stages if stage["language"] != BINARY and (
+        stage.get("edge") in _HIDING_EDGES or (stage.get("edge") == "HANDOFF" and "ncoded" in stage["how"]))]
     if hiding:
         found.append({"id": _HIDDEN_STAGE[0], "statement": _HIDDEN_STAGE[1],
                       "evidence": _unique(f"layer {s['id']} ({s['language']}), {s['how']}" for s in hiding),
                       "techniques": ["T1027", "T1140"]})
+    carried = [stage for stage in stages if stage["language"] == BINARY]
+    if carried:
+        facts = {art.get("id"): art.get("binary") or {} for art in layers.get("artifacts") or []}
+        found.append({"id": _EMBEDDED_FILE[0], "statement": _EMBEDDED_FILE[1],
+                      "evidence": _unique(_file_evidence(stage, facts.get(stage["id"])) for stage in carried),
+                      "techniques": ["T1027.009"]})
     for behaviour_id, statement, prefixes, _points in _BEHAVIOURS:
         items, techniques = seen(prefixes)
         if not items:
@@ -155,8 +180,7 @@ def _behaviours(live: list, stages: list[dict], layers: dict) -> list[dict]:
     return found
 
 
-_POINTS = {**{b[0]: b[3] for b in _BEHAVIOURS}, _DOWNLOAD_AND_RUN[0]: _DOWNLOAD_AND_RUN[2], _DOWNLOAD[0]: _DOWNLOAD[2],
-           _UPLOAD[0]: _UPLOAD[2], _HIDDEN_STAGE[0]: _HIDDEN_STAGE[2]}
+_POINTS = PlagBehaviour.POINTS
 
 
 def _verdicts(live: list, wanted: str) -> list[str]:

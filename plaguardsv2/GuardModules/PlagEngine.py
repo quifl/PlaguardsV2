@@ -14,6 +14,8 @@ from itertools import accumulate
 
 from .. import __version__
 from . import (
+    PlagBehaviour,
+    PlagBinary,
     PlagBinding,
     PlagConfig,
     PlagDeobfus,
@@ -184,6 +186,13 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
     unscanned = 0
     for art in layered.artifacts:
         if isinstance(art.content, bytes):
+            group = PlagBinary.scan(art.content)        # a file the script carried: described, and its strings read
+            if group:
+                groups.append(group)
+                for f in group:
+                    producers.setdefault((f.type, f.value.lower()), []).append(art)
+                    lines[(art.id, f.type, f.value.lower())] = 0
+                    sources.setdefault((f.type, f.value.lower()), set()).add("resolved")
             continue
         if deadline is not None and art.id > 1 and time.monotonic() > deadline:
             unscanned += 1
@@ -276,7 +285,9 @@ def _how(layered, art, finding) -> str:
         steps.append((node.origin_edge or "stage").lower() + (f" ({node.edge_detail})" if node.edge_detail else ""))
         node = layered.artifact(node.parent_id)
     steps.reverse()
-    if "original" in finding.sources:
+    if isinstance(art.content, bytes):
+        steps.append("a string in the file" if finding.type != "embedded_file" else "the file itself")
+    elif "original" in finding.sources:
         steps.append("as written")
     elif "deobfuscated" in finding.sources:
         steps.append("resolved by folding")
@@ -495,6 +506,8 @@ def run_analysis(
             f"in the findings"
         )
     layers = PlagLayered.canonical(layered, findings, found.suppressed) if layered is not None else None
+    if layers is not None:
+        layers["flows"] = PlagBehaviour.flows(layered)          # a fetched value that reaches code that runs it
 
     # The IOC check is part of the analysis: every indicator is looked up unless
     # the analyst opted out for an offline run.

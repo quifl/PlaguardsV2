@@ -243,9 +243,13 @@ lead, not a statement about what the script does.
   `Registry::HKEY_...`), mutexes, named pipes, User-Agents, crypto wallets,
   Windows and UNC paths, scheduled task and service names, CVE identifiers and
   version 3 onion names, including ones assembled while the script runs.
-- Signatures for download cradles, in-memory execution, living-off-the-land
-  binaries, persistence, AMSI references and hidden windows, each tagged with
-  its MITRE ATT&CK technique.
+- 42 signatures, each with an id, a confidence and the languages it applies to,
+  and each tagged with its MITRE ATT&CK technique: download cradles, in-memory
+  execution, living-off-the-land binaries, persistence, AMSI references and
+  hidden windows, process injection, credential dumping, recovery inhibition,
+  event log clearing, firewall changes, account creation, WMI, UAC bypass,
+  host, network and user discovery, virtual machine checks, keystroke and
+  screen capture, public web services and remote commands over WinRM.
 - The SHA-256 of the analysed file as it arrived, and of every file the script
   carries: an executable, archive or document written as Base64 (also wrapped
   over several lines), hex or a list of byte values, also compressed. A file
@@ -254,6 +258,15 @@ lead, not a statement about what the script does.
   a piece of a payload that a script splits over several strings gets no hash,
   rather than one that matches nothing. Providers are asked about these
   hashes; the files themselves are never sent anywhere.
+- A whole file is also a layer of bytes in place of the blob, and an *Embedded
+  file* finding says what it is: its kind, size and hashes, and what its own
+  headers state (for a Windows executable the machine, compile time stamp,
+  subsystem, whether it is a .NET assembly, its sections and any bytes after
+  them; for an archive its entries; for a PDF, RTF or Office file the markers
+  of active content). The ASCII and UTF-16 text it holds is scanned for URLs,
+  hosts and the other indicators, and they belong to that layer. Nothing is
+  written to disk, loaded or run, and a file is not said to run unless a script
+  says so.
 - For a signed script, one finding with the signer, issuer, serial number,
   validity and time stamp its Authenticode block states. The block is left out
   of every other scan. PlaguardsV2 reads the certificate; it does not verify
