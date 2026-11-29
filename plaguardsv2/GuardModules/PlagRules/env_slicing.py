@@ -1,7 +1,7 @@
 """Rule set: building strings via environment-variable character indexing."""
 
 RULES = [
-    dict(name="Environment-variable character-slicing",
+    dict(id="PG-T1027-003", name="Environment-variable character-slicing", confidence="medium",
          pattern=r"\$env:\w+\[\d+\]",
          mitre=["T1027"], severity="medium",
          description="Builds a string by indexing characters out of an environment variable. "

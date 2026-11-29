@@ -4,7 +4,7 @@ plain string into memory outside normal variable tracking."""
 _MARSHAL = "Runtime" + ".InteropServices.Marshal"
 
 RULES = [
-    dict(name="SecureString/Marshal execution bridge",
+    dict(id="PG-T1140-002", name="SecureString/Marshal execution bridge", confidence="medium",
          pattern=rf"\[(?:System\.)?{_MARSHAL}\]::(?:SecureStringToBSTR|PtrToStringAuto)",
          mitre=["T1140", "T1059.001"], severity="high",
          description="Routes a decoded string through the SecureString/Marshal interop bridge, "

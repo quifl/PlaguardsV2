@@ -5,7 +5,7 @@ _B = "Add-Mp" + "Preference"
 _C = "Disable-Windows" + "OptionalFeature"
 
 RULES = [
-    dict(name="Security-tooling tamper attempt",
+    dict(id="PG-T1562-002", name="Security-tooling tamper attempt", confidence="high",
          pattern=rf"{_A}|{_B}[^\n]{{0,60}}-ExclusionPath|{_C}",
          mitre=["T1562.001"], severity="high",
          description="Attempts to weaken or disable Windows security controls."),

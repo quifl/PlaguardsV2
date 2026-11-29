@@ -20,6 +20,7 @@ from . import (
     PlagMagic,
     PlagRegistryKeys,
     PlagRoles,
+    PlagRules,
     PlagSignature,
     PlagTlds,
     PlagTokenRules,
@@ -913,6 +914,8 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                                          "Hunt for it by name across the estate."), m.start())
 
         for sig in _COMPILED_SIGNATURES:
+            if not PlagRules.applies(sig, language):
+                continue
             for m in sig["regex"].finditer(raw_text):
                 add(Finding(
                     type="signature",
@@ -921,6 +924,7 @@ def scan(original: str, deobfuscated: str, resolved: str = "", sources_out: dict
                     mitre=list(sig["mitre"]),
                     severity=sig["severity"],
                     description=sig["description"],
+                    confidence=sig.get("confidence", "medium"),
                 ), m.start())
 
     # Only over pipeline output, where a decoded blob no longer appears. Wallets
