@@ -8,8 +8,23 @@ substitution visible in one place.
 """
 from __future__ import annotations
 
-from . import (PlagAdapters, PlagCmdParse, PlagDeobfus, PlagInterpPass, PlagJsLayer, PlagLaunch, PlagLiteralPasses,
-               PlagPropagate, PlagPsChars, PlagPsHandoff, PlagPsInflate, PlagPsNormalize, PlagVbsLayer)
+from . import (
+    PlagAdapters,
+    PlagCmdParse,
+    PlagDeobfus,
+    PlagInterpJs,
+    PlagInterpPass,
+    PlagInterpVbs,
+    PlagJsLayer,
+    PlagLaunch,
+    PlagLiteralPasses,
+    PlagPropagate,
+    PlagPsChars,
+    PlagPsHandoff,
+    PlagPsInflate,
+    PlagPsNormalize,
+    PlagVbsLayer,
+)
 from .PlagArtifact import Lang
 from .PlagPassApi import Registry
 
@@ -72,11 +87,15 @@ def build_registry() -> Registry:
 
     js_legacy, js_swapped = _splice(PlagAdapters.js_passes(),
                                     {**PlagLiteralPasses.js_replacements(), **PlagPropagate.js_replacements()})
-    js_chain = [*js_legacy, *PlagJsLayer.passes()]
+    # What a loop, a function or an array method builds is written where the script reads it, then the handoffs read
+    # the code a variable held (`eval(s)`).
+    js_chain = [*js_legacy, *PlagInterpJs.passes(), *PlagJsLayer.passes()]
     continuation, *vbs_layer = PlagVbsLayer.passes()
     vbs_legacy, vbs_swapped = _splice(PlagAdapters.vbs_passes(),
                                       {**PlagLiteralPasses.vbs_replacements(), **PlagPropagate.vbs_replacements()})
-    vbs_chain = [continuation, *vbs_legacy, *vbs_layer]
+    # What a loop, a function, an array or a string function builds is written where the script reads it, then the
+    # handoffs read the code a variable held (`Execute s`).
+    vbs_chain = [continuation, *vbs_legacy, *PlagInterpVbs.passes(), *vbs_layer]
     swapped += js_swapped + vbs_swapped
 
     for chain in (ps_chain, batch_chain, js_chain, vbs_chain):

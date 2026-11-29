@@ -83,6 +83,14 @@ class _Family:
     # closing quote and the operator, and the operator (or `+=`) and an opening quote. `_seams` has the last word.
     seam_after: re.Pattern = re.compile(r"['\"][ \t\r\n]*\+")
     seam_before: re.Pattern = re.compile(r"\+=?[ \t\r\n]*['\"]")
+    # A literal a transform reads (a replace, a slice) is an input, never a value of its own: where it is, on the
+    # skeleton. It ends where the match starts (a method's receiver) or starts where the match ends (a function's
+    # first argument).
+    receivers: re.Pattern | None = None
+    receiver_first: bool = False
+    # A variable that holds a list literal and is joined (`a.join('')`, `Join(a, "")`): the list's items are pieces.
+    joins: re.Pattern | None = None
+    array_open: str = "["
 
 
 _PS = _Family(
@@ -101,13 +109,19 @@ _JS = _Family(
     re.compile(rf"(?<![\w$.])(?P<n>{PlagBindingScripts._J})(?![\w$])"),
     ((re.compile(r"\]\s*\.\s*join\s*\("), "before", 0, False),
      (re.compile(r"\.\s*concat\s*\("), "after", 0, True)),
-    fold_case=False, skip_space=" \t\r\n")
+    fold_case=False, skip_space=" \t\r\n",
+    receivers=re.compile(r"['\"][ \t\r\n]*\.[ \t\r\n]*(?:replace|substr|substring|slice)[ \t\r\n]*\("),
+    joins=re.compile(rf"(?<![\w$.])(?P<n>{PlagBindingScripts._J})[ \t\r\n]*\.[ \t\r\n]*join[ \t\r\n]*\("))
 _VBS = _Family(
     VBS, "&+",
     re.compile(rf"(?im)^[ \t]*(?:(?:set|const)[ \t]+)?(?P<n>{PlagBindingScripts._V})[ \t]*(?P<op>=)[ \t]*"),
     re.compile(rf"(?<![\w.])(?P<n>{PlagBindingScripts._V})(?!\w)"),
     ((re.compile(r"\bjoin\s*\(\s*array\s*\(", re.IGNORECASE), "after", 0, False),),
-    seam_after=re.compile(r"\"[ \t]*[&+]"), seam_before=re.compile(r"[&+][ \t\r\n]*\""))
+    seam_after=re.compile(r"\"[ \t]*[&+]"), seam_before=re.compile(r"[&+][ \t\r\n]*\""),
+    receivers=re.compile(r"(?<![\w.])(?:replace|strreverse|mid|left|right)[ \t]*\([ \t]*(?=\")", re.IGNORECASE),
+    receiver_first=True,
+    joins=re.compile(rf"(?<![\w.])join[ \t]*\([ \t]*(?P<n>{PlagBindingScripts._V})(?![\w(])", re.IGNORECASE),
+    array_open="array(")
 _FAMILIES = {PS: _PS, JS: _JS, VBS: _VBS}
 _OPEN, _CLOSE = "([{", ")]}"
 
@@ -191,6 +205,54 @@ def _list_flags(skel: str, family: _Family) -> dict:
     return flags
 
 
+def _array_flags(skel: str, family: _Family, heads: dict, key, flags: dict) -> None:
+    """Add to `flags` the items of every list literal a variable holds that the layer joins (`a.join('')`)."""
+    names = {key(m.group("n")) for m in family.joins.finditer(skel)}
+    for name in names:
+        for _at, op, end in heads.get(name, ()):
+            if op != "=" or skel[end:end + len(family.array_open)].lower() != family.array_open:
+                continue
+            open_at = end + len(family.array_open) - 1
+            close = _close_of(skel, open_at)
+            if close < 0:
+                continue
+            items = _items(skel, open_at + 1, close)
+            for k, span in enumerate(items):
+                entry = flags.setdefault(span, [False, False])
+                entry[0] |= k > 0
+                entry[1] |= k < len(items) - 1
+
+
+def _array_pieces(skel: str, family: _Family, heads: dict, lits, known=()) -> list:
+    """The elements of the list literals a variable holds that a longer literal of the layer contains: a string array an
+    accessor reads (`_0xa1[i]`) keeps its pieces beside the value the layer built from them: in a literal of the layer
+    or in a value `known` to the layer (what the bounded interpreter resolved). Spans of the literal bodies."""
+    out: list = []
+    haystack, work = None, 0
+    for sites in heads.values():
+        for _at, op, end in sites:
+            if op != "=" or skel[end:end + len(family.array_open)].lower() != family.array_open:
+                continue
+            open_at = end + len(family.array_open) - 1
+            close = _close_of(skel, open_at)
+            if close < 0:
+                continue
+            for a, b in _items(skel, open_at + 1, close):
+                if a not in lits.lits or lits.end(a) != b:
+                    continue
+                value = lits.value(a)
+                if value is None or len(value) < MIN_PIECE or lits.exact().get(value) != 1:
+                    continue
+                if haystack is None:
+                    haystack = "\x00".join([*lits.exact(), *known])
+                work += len(haystack)
+                if work > MAX_CONTAIN_WORK:
+                    return out
+                if haystack.count(value) > 1:
+                    out.append((a + 1, b - 1))
+    return out
+
+
 def _seams(skel: str, start: int, end: int, family: _Family) -> tuple:
     """(joined on the left, joined on the right) for the operand skel[start:end], by the operators around it."""
     i = start - 1
@@ -242,19 +304,28 @@ class _Literals:
         return self._exact
 
 
-def _script(text: str, original: str, family: _Family) -> Masked:
+def _script(text: str, original: str, family: _Family, known=()) -> Masked:
     skel = PlagLiteral.skeleton(text, family.fam)
     list_flags = _list_flags(skel, family)
     key = (lambda name: name.lower()) if family.fold_case else (lambda name: name)
     heads: dict = {}
     for m in family.head.finditer(skel):
         heads.setdefault(key(m.group("n")), []).append((m.start("n"), m.group("op"), m.end()))
-    if not heads and not list_flags and not any(op in skel for op in family.ops):
+    if (not heads and not list_flags and not any(op in skel for op in family.ops)
+            and not (family.receivers and family.receivers.search(skel))):
         return Masked(text)
     lits = _Literals(text, family.fam)
     blank, seams, hidden = [], [], set()
+    if family.joins is not None:
+        _array_flags(skel, family, heads, key, list_flags)
+    forced: set = set()
+    if family.receivers is not None:
+        for m in family.receivers.finditer(skel):
+            forced.add(m.end() if family.receiver_first else lits.start_of.get(m.start() + 1))
 
     def joined(start: int, end: int) -> tuple:
+        if start in forced:
+            return True, True                           # the whole literal is what a transform reads
         left, right = _seams(skel, start, end, family)
         extra = list_flags.get((start, end))
         return (left or bool(extra and extra[0])), (right or bool(extra and extra[1]))
@@ -263,11 +334,13 @@ def _script(text: str, original: str, family: _Family) -> Masked:
     candidates = {lits.start_of.get(m.start() + 1) for m in family.seam_after.finditer(skel)}
     candidates |= {m.end() - 1 for m in family.seam_before.finditer(skel)}
     candidates |= {start for start, _end in list_flags}
+    candidates |= forced
     for start in sorted(c for c in candidates if c is not None and c in lits.lits):
         end = lits.end(start)
         left, right = joined(start, end)
         if (left or right) and lits.value(start) is not None:
-            spans = _edges(text, start + 1, end - 1, left, right)
+            # What a transform reads is blanked whole, as the original text's inputs are (PlagGrep).
+            spans = [(start + 1, end - 1)] if start in forced else _edges(text, start + 1, end - 1, left, right)
             if spans:
                 blank += spans
                 seams.append((start + 1, end - 1, spans))
@@ -324,6 +397,8 @@ def _script(text: str, original: str, family: _Family) -> Masked:
                     blank += spans
                     seams.append((start + 1, end - 1, spans))
                     hidden.add((name.lower(), value))
+    if family.fam != PS and heads and len(heads) <= MAX_CANDIDATES:
+        blank += _array_pieces(skel, family, heads, lits, known)
     if not blank:
         return Masked(text)
     return Masked(_blanked(text, blank), hidden, _partial(text, seams))
@@ -450,12 +525,13 @@ def _batch(final: str, original: str) -> Masked:
     return Masked(_blanked(final, blank)) if blank else Masked(final)
 
 
-def mask(final: str, original: str, language: str) -> Masked:
-    """`final` (a layer's readable text) with the pieces of its indicators blanked for the indicator scan."""
+def mask(final: str, original: str, language: str, known=()) -> Masked:
+    """`final` (a layer's readable text) with the pieces of its indicators blanked for the indicator scan. `known` are
+    the values the layer is known to build (the resolved variables): a piece of one is an ingredient as if it were written."""
     try:
         if language == Lang.BATCH:
             return _batch(final, original)
         family = _FAMILIES.get(PlagLiteral.family(language))
-        return _script(final, original, family) if family is not None else Masked(final)
+        return _script(final, original, family, known) if family is not None else Masked(final)
     except Exception:                               # noqa: BLE001 - a scan aid must never lose the layer
         return Masked(final)

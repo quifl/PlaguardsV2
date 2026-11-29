@@ -622,11 +622,16 @@ def _residual_b64_findings(texts: list[str], claimed: set[str]) -> list[Finding]
 # A literal a transform consumes is an ingredient, not an indicator. Only the
 # original is masked; an unresolved call is still scanned in the deobfuscated text.
 _TRANSFORM_METHOD = (
-    "Insert|Remove|Replace|Substring|Trim|TrimStart|TrimEnd|PadLeft|PadRight"
+    "Insert|Remove|Replace|Substring|Substr|Slice|Trim|TrimStart|TrimEnd|PadLeft|PadRight"
 )
 _CONSTRUCTION_INPUT_RE = re.compile(
     r"(?P<q>['\"])(?P<body>(?:[^'\"`\n]|`.){4,})(?P=q)"
     r"(?:\s*\.\s*(?:%s)\s*\(|\s+-(?:c|i)?replace\b)" % _TRANSFORM_METHOD,
+    re.IGNORECASE,
+)
+# The VBScript form of the same: the literal is the first argument of a function.
+_CONSTRUCTION_ARG_RE = re.compile(
+    r"(?<![\w.])(?:replace|strreverse|mid|left|right)[ \t]*\([ \t]*\"(?P<body>(?:[^\"\n]|\"\"){4,})\"",
     re.IGNORECASE,
 )
 
@@ -641,7 +646,7 @@ def _mask_construction_inputs(text: str) -> str:
         body = m.group("body")
         return m.group(0).replace(body, " " * len(body), 1)
 
-    return _CONSTRUCTION_INPUT_RE.sub(repl, text)
+    return _CONSTRUCTION_ARG_RE.sub(repl, _CONSTRUCTION_INPUT_RE.sub(repl, text))
 
 
 _CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}

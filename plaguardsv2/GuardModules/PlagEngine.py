@@ -23,6 +23,8 @@ from . import (
     PlagEvidence,
     PlagGrep,
     PlagIngredients,
+    PlagInterpJs,
+    PlagInterpVbs,
     PlagJobs,
     PlagLayered,
     PlagPayloads,
@@ -30,7 +32,7 @@ from . import (
     PlagStore,
     PlagTrace,
 )
-from .PlagArtifact import DEFAULT_LIMITS, Lang
+from .PlagArtifact import DEFAULT_LIMITS, Edge, Lang
 from .PlagRules import RULES_VERSION
 
 PIPELINES = ("layered", "legacy")
@@ -155,6 +157,21 @@ def extract(deob, layered=None, deadline: float | None = None) -> Extracted:
         return _extract_layered(layered, deadline)
 
 
+def _add_script_variables(traced, art) -> None:
+    """A JScript or VBScript layer's variables that a loop, a function or an array method set, as the bounded interpreter
+    holds them at the layer's end: they are listed as resolved values and read for indicators like a traced variable."""
+    if not isinstance(art.final, str):
+        return
+    if art.language == Lang.JAVASCRIPT:
+        found = PlagInterpJs.resolved_variables(art.final)
+    elif art.language == Lang.VBSCRIPT:
+        found = PlagInterpVbs.resolved_variables(art.final, art.parent_id is None or art.origin_edge == Edge.EXTRACT)
+    else:
+        return
+    for name, value in found.items():
+        traced.variables.setdefault(name, value)
+
+
 def _extract_layered(layered, deadline: float | None = None) -> Extracted:
     effects = _child_effects(layered)
     states = _scope_states(layered, effects)
@@ -177,13 +194,15 @@ def _extract_layered(layered, deadline: float | None = None) -> Extracted:
         inherited = states.get(art.id)
         with PlagEval.work_budget(len(art.final)):
             traced = PlagTrace.trace(art.final, inherited, effects)
+            _add_script_variables(traced, art)
         if inherited:
             # The parent's values were scanned with the parent; keep what this layer made.
             traced.variables = {k: v for k, v in traced.variables.items()
                                 if inherited.get(PlagBinding.normalize(k)) != v}
         found_in: dict = {}
         # The pieces a value is built from are blanked for the scan: they are not values the script uses.
-        masked = PlagIngredients.mask(art.final, art.content, art.language)
+        masked = PlagIngredients.mask(art.final, art.content, art.language,
+                                      [v for v in traced.variables.values() if isinstance(v, str)])
         partial |= masked.partial
         group = PlagGrep.scan(art.content, masked.text, PlagTrace.enrichment_text(traced, masked.hidden),
                               sources_out=found_in, trim_escapes=True, signature_blocks=True, language=art.language)
