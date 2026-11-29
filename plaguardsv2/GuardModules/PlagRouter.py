@@ -17,6 +17,8 @@ from .PlagArtifact import Lang
 
 MIN_SCORE = 3.0
 _F = re.IGNORECASE | re.MULTILINE
+# The start of a script the Windows Script Encoder wrote: a VBScript or a JScript, once it is decoded.
+_ENCODED_MARKER = re.compile(r"#@~\^[A-Za-z0-9+/]{6}==")
 # A line-anchored marker allows blanks and tabs in front, never `\s*`: that also
 # crosses newlines, and every line start in a long run of them would scan the rest.
 
@@ -73,6 +75,7 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\bWScript\s*\[\s*['\"]", _F), 3, 1),
         (re.compile(r"\bWScript\.(?!Echo\b)\w+\s*\(", _F), 1, 1),
         (re.compile(r";[ \t]*$", _F), 0.5, 4),
+        (_ENCODED_MARKER, 3, 1),
     ],
     Lang.VBSCRIPT: [
         (re.compile(r"^[ \t]*Dim\s+\w+", _F), 3, 1),
@@ -85,13 +88,20 @@ _MARKERS: dict[str, list[tuple[re.Pattern, float, int]]] = {
         (re.compile(r"\bExecute(?:Global)?\b|\bStrReverse\s*\(|\bvbCrLf\b|\bMsgBox\b", _F), 2, 2),
         (re.compile(r"\"\s*&\s*(?:\"|\w)", _F), 1, 3),
         (re.compile(r"^[ \t]*'", _F), 0.5, 2),
+        (_ENCODED_MARKER, 3, 1),
     ],
     Lang.HTA: [
         (re.compile(r"<\s*hta:application\b", _F), 10, 1),
+        # A web page: markup that holds a script block, in any language.
+        (re.compile(r"<\s*(?:html|body)\b[^>]*>", _F), 3, 1),
+        (re.compile(r"<\s*script\b[^>]*>", _F), 3, 1),
     ],
     Lang.WSF: [
         (re.compile(r"<\s*job\b[^>]*>", _F), 6, 1),
         (re.compile(r"<\s*package\s*>", _F), 4, 1),
+        # An SCT scriptlet and an XSL style sheet with a script block.
+        (re.compile(r"<\s*scriptlet\b[^>]*>", _F), 6, 1),
+        (re.compile(r"<\s*msxsl:script\b", _F), 6, 1),
     ],
 }
 
@@ -110,6 +120,7 @@ def _sample(text: str) -> str:
     return text[:SAMPLE_CHARS - TAIL_CHARS] + "\n" + text[-TAIL_CHARS:]
 
 
+_ENCODED_RE = re.compile(r"\s*" + _ENCODED_MARKER.pattern)
 _STRING_RE = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
 
 
@@ -147,7 +158,7 @@ _EXTENSIONS = {
     ".bat": Lang.BATCH, ".cmd": Lang.BATCH,
     ".js": Lang.JAVASCRIPT, ".jse": Lang.JAVASCRIPT,
     ".vbs": Lang.VBSCRIPT, ".vbe": Lang.VBSCRIPT,
-    ".hta": Lang.HTA, ".wsf": Lang.WSF,
+    ".hta": Lang.HTA, ".wsf": Lang.WSF, ".sct": Lang.WSF,
 }
 
 
@@ -169,6 +180,10 @@ def identify_with_source(content: str | bytes, hint: str | None = None,
         return Lang.BINARY, False
     if hint in Lang.ALL and hint not in (Lang.TEXT, Lang.UNKNOWN):
         return hint, False
+    if _ENCODED_RE.match(content):
+        # A script the Windows Script Encoder wrote: a VBScript or a JScript, the file name says which. The text itself is
+        # noise until it is decoded, and read as PowerShell its `#` would be taken for a comment.
+        return (prior, False) if prior in (Lang.VBSCRIPT, Lang.JAVASCRIPT) else (Lang.VBSCRIPT, False)
     found = scores(content)
     best = max(_PRIORITY, key=lambda lang: (found[lang], -_PRIORITY.index(lang)))
     if found[best] < MIN_SCORE:

@@ -5,7 +5,8 @@ from __future__ import annotations
 import html
 import re
 
-ALLOWED_EXTENSIONS = {".ps1", ".txt", ".vbs", ".js", ".bat", ".cmd", ".log"}
+ALLOWED_EXTENSIONS = {".ps1", ".psm1", ".psd1", ".txt", ".vbs", ".vbe", ".js", ".jse", ".hta", ".wsf", ".sct", ".bat",
+                      ".cmd", ".log"}
 
 
 def validate_file_extension(filename: str) -> bool:

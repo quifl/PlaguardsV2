@@ -37,7 +37,7 @@
         {
           target: ".drop-zone", page: "/",
           title: "…or bring files in",
-          body: "Click Choose files, or drag them from Explorer. Anywhere on the page works, not just this box. .ps1 .txt .vbs .js .bat .cmd .log, or a .zip, analyzed one by one.",
+          body: "Click Choose files, or drag them from Explorer. Anywhere on the page works, not just this box. .ps1 .psm1 .psd1 .txt .vbs .vbe .js .jse .hta .wsf .sct .bat .cmd .log, or a .zip, analyzed one by one.",
           placement: "top",
         },
         {

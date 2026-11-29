@@ -21,10 +21,34 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from . import PlagAdapters, PlagBinding, PlagDeobfus, PlagEval, PlagGates, PlagRouter, PlagSignature
-from .PlagArtifact import DEFAULT_LIMITS, MARKER_SLOT, Artifact, ChildSpec, Lang, Limits, sha256
+from . import (
+    PlagAdapters,
+    PlagBinding,
+    PlagDeobfus,
+    PlagEval,
+    PlagGates,
+    PlagRouter,
+    PlagSignature,
+)
+from .PlagArtifact import (
+    DEFAULT_LIMITS,
+    MARKER_SLOT,
+    Artifact,
+    ChildSpec,
+    Lang,
+    Limits,
+    sha256,
+)
 from .PlagDeobfus import DeobfuscationResult, TransformRecord
-from .PlagPassApi import Context, Kind, PassResult, Record, Registry, token_nonce, token_scope
+from .PlagPassApi import (
+    Context,
+    Kind,
+    PassResult,
+    Record,
+    Registry,
+    token_nonce,
+    token_scope,
+)
 
 MODES = ("layered", "adapters", "legacy-sniff")
 SCHEMA_VERSION = "1.0"
@@ -154,8 +178,9 @@ _PROCESSORS = {
     Lang.BATCH: (_pre_batch, _post_plain),
     Lang.JAVASCRIPT: (_pre_plain, _post_plain),
     Lang.VBSCRIPT: (_pre_plain, _post_plain),
-    Lang.HTA: _PS,
-    Lang.WSF: _PS,
+    # Markup is not PowerShell: a `#` in an encoded script or a colour is no comment to hide.
+    Lang.HTA: (_pre_plain, _post_plain),
+    Lang.WSF: (_pre_plain, _post_plain),
 }
 
 
@@ -364,10 +389,12 @@ class _Run:
     def _plan(self, art: Artifact):
         if self.legacy:
             return PlagAdapters.legacy_plan(self.source)
-        # Containers get their own extraction in a later phase; until then
-        # they are read as text, which is what the legacy engine did.
-        language = Lang.TEXT if art.language in (Lang.HTA, Lang.WSF) else art.language
-        ordered = self.registry.ordered(language)
+        # A container's own text is read as text, which is what the legacy engine did; the scripts it holds are opened
+        # first, as layers of their own.
+        if art.language in (Lang.HTA, Lang.WSF):
+            ordered = self.registry.ordered(art.language) + self.registry.ordered(Lang.TEXT)
+        else:
+            ordered = self.registry.ordered(art.language)
         return [p for p in ordered if not p.fallback], [p for p in ordered if p.fallback]
 
     def _premask(self, art: Artifact, main, ctx: Context) -> str:

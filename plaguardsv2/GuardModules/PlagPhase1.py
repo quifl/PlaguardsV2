@@ -11,11 +11,13 @@ from __future__ import annotations
 from . import (
     PlagAdapters,
     PlagCmdParse,
+    PlagContainers,
     PlagDeobfus,
     PlagInterpJs,
     PlagInterpPass,
     PlagInterpVbs,
     PlagJsLayer,
+    PlagJsPacker,
     PlagLaunch,
     PlagLiteralPasses,
     PlagPropagate,
@@ -23,6 +25,7 @@ from . import (
     PlagPsHandoff,
     PlagPsInflate,
     PlagPsNormalize,
+    PlagScriptEncoder,
     PlagVbsLayer,
 )
 from .PlagArtifact import Lang
@@ -52,6 +55,12 @@ def _splice(chain, replacements) -> tuple[list, list]:
 def build_registry() -> Registry:
     registry = Registry()
     swapped: list = []
+    # A script the Windows Script Encoder wrote is decoded before anything reads it as code.
+    for p in PlagScriptEncoder.passes():
+        registry.register(p)
+    # A packed JScript (`eval(function(p,a,c,k,e,d){...}(...))`) is unpacked, not run.
+    for p in PlagJsPacker.passes():
+        registry.register(p)
 
     # The shell handoffs read PowerShell, and the command lines a JScript or
     # VBScript layer holds in its strings (`sh.Run "powershell -enc ..."`).
@@ -105,6 +114,9 @@ def build_registry() -> Registry:
     enc.after = (*enc.after, "handoff.js", "handoff.vbs")
     registry.register(standalone)
     standalone.after = ()
+    # The scripts an HTA, a web page, a WSF job, an SCT scriptlet or an XSL style sheet holds are layers of their own.
+    for p in PlagContainers.passes():
+        registry.register(p)
     # A job, a remote call, a WMI process, WScript.Shell Run and Exec: stages in any of the languages.
     for p in PlagLaunch.passes():
         registry.register(p)
